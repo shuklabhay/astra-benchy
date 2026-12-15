@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>a1 mini</title>
+<style>
+body{background:#fff;color:#000;font-family:"Times New Roman",Times,serif;font-size:16px;margin:8px}
+table{border-collapse:collapse}
+td{border:1px solid #000;padding:4px;vertical-align:top}
+video,img{display:block;width:480px;height:360px;background:#000;object-fit:contain}
+button,select{font-family:inherit;font-size:16px;background:#fff;color:#000;border:1px solid #000;padding:2px 8px;margin:2px;border-radius:0}
+button:active{background:#000;color:#fff}
+hr{border:0;border-top:1px solid #000}
+#err{color:#000;font-weight:bold}
+</style>
+</head>
+<body>
+<table>
+<tr>
+<td><img id="printer" src="/printer.mjpg" alt="printer"></td>
+<td><video id="phone" autoplay playsinline muted></video><select id="cam"></select></td>
+</tr>
+</table>
+<hr>
+<table>
+<tr>
+<td>
+<select id="filament"></select>
+<button data-a="heat">heat</button>
+<button data-a="cool">cool</button>
+</td>
+</tr>
+<tr>
+<td>
+<button data-a="home">home</button>
+step
+<select id="step"><option>0.1</option><option selected>1</option><option>10</option></select>
+<br>
+<button data-axis="X" data-dir="-1">x-</button>
+<button data-axis="X" data-dir="1">x+</button>
+<button data-axis="Y" data-dir="-1">y-</button>
+<button data-axis="Y" data-dir="1">y+</button>
+<button data-axis="Z" data-dir="-1">z-</button>
+<button data-axis="Z" data-dir="1">z+</button>
+</td>
+</tr>
+<tr>
+<td>
+<button data-a="extrude">extrude</button>
+<button data-a="retract">retract</button>
+<button data-a="start_extrude">start extrude</button>
+<button data-a="stop_extrude">stop extrude</button>
+</td>
+</tr>
+<tr>
+<td>
+<button data-a="pause">pause</button>
+<button data-a="resume">resume</button>
+<button data-a="stop">stop</button>
+</td>
+</tr>
+</table>
+<hr>
+<tt id="status">-</tt> <span id="err"></span>
+<script>
+const $ = id => document.getElementById(id);
+
+function act(name, args = {}) {
+  fetch('/action/' + name, {method: 'POST', body: JSON.stringify(args), keepalive: true})
+    .then(r => r.json()).then(j => $('err').textContent = j.ok ? '' : j.error)
+    .catch(() => $('err').textContent = 'server down');
+}
+
+function bind(b, fn) {
+  b.addEventListener('pointerdown', e => { if (e.button === 0) fn(); });
+  b.addEventListener('click', e => { if (e.detail === 0) fn(); });
+}
+document.querySelectorAll('button[data-a]').forEach(b => bind(b, () => act(b.dataset.a)));
+document.querySelectorAll('button[data-axis]').forEach(b => bind(b, () =>
+  act('jog', {axis: b.dataset.axis, dir: +b.dataset.dir, step: +$('step').value})));
+
+fetch('/filaments').then(r => r.json()).then(f => {
+  for (const [k, v] of Object.entries(f)) $('filament').add(new Option(v, k));
+  $('filament').onchange = () => act('filament', {id: $('filament').value});
+});
+
+const t = v => v == null ? '?' : Math.round(v);
+const es = new EventSource('/events');
+es.onmessage = e => {
+  const s = JSON.parse(e.data);
+  $('status').textContent =
+    `${s.connected ? 'online' : 'offline'} | ${s.state || '-'} | nozzle ${t(s.nozzle)}/${t(s.nozzle_target)} | bed ${t(s.bed)}/${t(s.bed_target)} | ${s.homed ? 'homed' : 'not homed'}${s.extruding ? ' | extruding' : ''}`;
+};
+es.onerror = () => $('status').textContent = 'server down';
+
+async function startCam(id) {
+  if ($('phone').srcObject) $('phone').srcObject.getTracks().forEach(t => t.stop());
+  $('phone').srcObject = await navigator.mediaDevices.getUserMedia({video: id ? {deviceId: {exact: id}} : true});
+}
+(async () => {
+  await startCam();
+  const cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+  cams.forEach(c => $('cam').add(new Option(c.label || c.deviceId, c.deviceId)));
+  const iphone = cams.find(c => /iphone/i.test(c.label));
+  if (iphone) { $('cam').value = iphone.deviceId; await startCam(iphone.deviceId); }
+  $('cam').onchange = () => startCam($('cam').value);
+})();
+</script>
+</body>
+</html>
