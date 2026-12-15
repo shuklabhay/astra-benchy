@@ -1,4 +1,4 @@
-# skydive-3dprinter-benchy
+# skydive-benchy
 
 Hand-steered printing on a Bambu Lab A1 mini over the LAN MQTT protocol, with a local control page (buttons + live camera) and a CLI.
 
