@@ -85,7 +85,9 @@ def test_index_and_filaments(port):
     r = c.getresponse()
     body = r.read().decode()
     assert r.status == 200 and "<button" in body
-    assert "gradient" not in body and "shadow" not in body and "border" not in body and "<hr" not in body
+    assert "gradient" not in body and "shadow" not in body and "<hr" not in body
+    assert all(line.startswith("#record") for line in body.splitlines() if "border" in line)
+    assert 'aria-label="Start recording both cameras"' in body
     assert 'type="range"' not in body and 'type="number"' not in body
     c.request("GET", "/filaments")
     assert json.loads(c.getresponse().read()) == {"overture_petg": "Overture PETG"}
@@ -475,3 +477,59 @@ def test_end_at_z_limit_avoids_side_travel(port):
     post(c, "draw", {"dx": 3})
     post(c, "end_trial")
     assert "X-13" not in sent_params()[-1] and "Y170" not in sent_params()[-1]
+
+
+def test_recording_requires_local_origin(port):
+    c = http.client.HTTPConnection("127.0.0.1", port)
+    c.request("POST", "/record/start", b"mp4", {"Origin": "https://example.org"})
+    assert c.getresponse().status == 403
+    c.close()
+
+
+def test_hidden_recording(port, monkeypatch):
+    import shutil
+    import subprocess
+    from tempfile import TemporaryDirectory
+
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        pytest.skip("Requires ffmpeg and ffprobe")
+    tmp = server.ROOT / "tmp_skydive-benchy"
+    tmp.mkdir(exist_ok=True)
+    with TemporaryDirectory(dir=tmp) as folder:
+        root = Path(folder)
+        frame = root / "sample.jpg"
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "color=blue:s=128x96",
+                        "-frames:v", "1", str(frame)], check=True)
+        monkeypatch.setenv("BAMBU_MOCK_JPEG", str(frame))
+        monkeypatch.setattr(server, "camera", None)
+        monkeypatch.setattr(server, "recorder", server.Recorder(root / "work", root / "downloads"))
+        c = http.client.HTTPConnection("127.0.0.1", port)
+
+        def record(action, data=b"", token=""):
+            headers = {"Origin": f"http://127.0.0.1:{port}", "X-Session": token}
+            c.request("POST", "/record/" + action, data, headers)
+            r = c.getresponse()
+            return r.status, json.loads(r.read())
+
+        code, result = record("start", b"mp4")
+        assert code == 200
+        token = result["token"]
+        session = server.recorder.active
+        assert record("start", b"mp4")[0] == 400
+        assert record("stop", token="wrong")[0] == 400
+        c.request("GET", "/frame")
+        r = c.getresponse()
+        assert r.status == 404
+        r.read()
+        assert record("chunk", b"one", token)[0] == 200
+        assert record("chunk", b"two", token)[0] == 200
+        time.sleep(.25)
+        code, result = record("stop", token=token)
+        assert code == 200
+        assert session.camera.closed.is_set()
+        assert record("stop", token=token)[0] == 400
+        times = result["range"]
+        assert (root / "downloads" / f"iPhone {times}.mp4").read_bytes() == b"onetwo"
+        movie = root / "downloads" / f"Bambu {times}.mp4"
+        assert b"h264" in subprocess.check_output(["ffprobe", "-v", "error", "-show_streams", str(movie)])
+        c.close()
