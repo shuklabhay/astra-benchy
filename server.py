@@ -16,11 +16,15 @@ PORT = int(os.environ.get("PORT", "8000"))
 MOCK = os.environ.get("BAMBU_MOCK") == "1"
 
 LINE_W = 0.42
-TRAVEL_F = 6000
-Z_F = 1200
+FIRST_LINE_W = 0.5
+TRAVEL_F = 30000
+Z_F = 3000
 DRAW_V = 30.0
 EXTRUDE_MAX = 20.0
 EXTRUDE_FEED = 150
+FAST_E_MAX = 2.0
+FAST_E_F = 1800
+START_RETRACT = 0.8
 PURGE_X = (18.0, 78.0)
 PURGE_Y = 1.5
 PURGE_Z = 0.3
@@ -34,6 +38,8 @@ WIPE = (ROOT / "gcode" / "a1mini_wipe_nozzle.gcode").read_text().strip()
 PURGE = "\n".join([
     "G90", "M83",
     f"G1 X{PURGE_X[1]:g} E{PURGE_E:g} F600",
+    f"G1 Y{PURGE_Y + 4:g} Z0 F20000",
+    f"G1 E-{START_RETRACT:g} F{FAST_E_F}",
     f"G1 Z{PARK[2]:g} F{Z_F}",
     f"G1 X{PARK[0]:g} Y{PARK[1]:g} F{TRAVEL_F}",
 ])
@@ -301,8 +307,10 @@ class Printer:
         f = self.profile()
         h = self.layer_height(t[2])
         area = math.pi * (f["diameter"] / 2) ** 2
-        e = xy * LINE_W * h / area * f["flow_ratio"]
-        v = min(DRAW_V, f["max_volumetric_speed"] / (LINE_W * h))
+        first = not self.layers or abs(t[2] - min(self.layers)) < 1e-6 or t[2] < min(self.layers)
+        w = FIRST_LINE_W if first else LINE_W
+        e = xy * w * h / area * f["flow_ratio"]
+        v = min(DRAW_V, f["max_volumetric_speed"] / (w * h))
         lines = ["G90", "M83"]
         if not any(abs(lz - t[2]) < 1e-6 for lz in self.layers):
             self.layers.append(t[2])
@@ -360,7 +368,8 @@ class Printer:
             return
         if not self.hot_enough():
             raise ValueError("nozzle cold")
-        self.gcode(f"M83\nG1 E{de:g} F{EXTRUDE_FEED}")
+        feed = FAST_E_F if de < 0 or de <= FAST_E_MAX else EXTRUDE_FEED
+        self.gcode(f"M83\nG1 E{de:g} F{feed}")
 
     def dispatch(self, name, args):
         if name == "end_trial":

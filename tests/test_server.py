@@ -108,7 +108,7 @@ def test_start_trial_wipes_heats_bed_then_nozzle_purges_then_unlocks(port):
     params = sent_params()
     assert params[0] == "M140 S75\nM104 S170\nM106 P1 S0\nG28\n"
     assert params[1] == server.WIPE + "\n"
-    assert params[2] == "M104 S140\nG28\nG29.2 S1\nG90\nM83\nG1 Z5 F1200\nG1 X18 Y1.5 F6000\nG1 Z0.3 F1200\n"
+    assert params[2] == "M104 S140\nG28\nG29.2 S1\nG90\nM83\nG1 Z5 F3000\nG1 X18 Y1.5 F30000\nG1 Z0.3 F3000\n"
     assert not any(" E" in l and "E-" not in l for p in params for l in p.splitlines())
     assert server.printer.trial == "heating"
     assert post(c, "move", {"dx": 1}) == (400, {"ok": False, "error": "trial heating"})
@@ -129,7 +129,9 @@ def test_start_trial_wipes_heats_bed_then_nozzle_purges_then_unlocks(port):
     assert time.perf_counter() - t0 < 0.05
     assert sent_params()[4] == server.PURGE + "\n"
     assert server.printer.pos == [90.0, 90.0, 10.0]
-    assert not any("E-" in l for l in server.PURGE.splitlines())
+    purge = server.PURGE.splitlines()
+    assert purge[3:5] == ["G1 Y5.5 Z0 F20000", "G1 E-0.8 F1800"]
+    assert [l for l in purge if " E" in l] == ["G1 X78 E15 F600", "G1 E-0.8 F1800"]
     assert post(c, "start_trial")[0] == 200
     assert len(server.printer.client.sent) == 5
 
@@ -179,7 +181,7 @@ def test_end_trial_cools_lifts_presents(port):
     c = http.client.HTTPConnection("127.0.0.1", port)
     make_ready(c)
     assert post(c, "end_trial")[0] == 200
-    assert sent_params() == ["M104 S0\nM140 S0\nM106 P1 S0\nG90\nG1 Z20.000 F1200\nG1 Y170 F6000\n"]
+    assert sent_params() == ["M104 S0\nM140 S0\nM106 P1 S0\nG90\nG1 Z20.000 F3000\nG1 Y170 F30000\n"]
     assert server.printer.trial == "idle"
 
 
@@ -188,7 +190,7 @@ def test_move_combines_axes_and_tracks_position(port):
     make_ready(c)
     assert post(c, "move", {"dx": 10, "dy": -5.5, "dz": -9.8})[0] == 200
     assert post(c, "move", {"dz": 1})[0] == 200
-    assert sent_params() == ["G90\nG1 X100.000 Y84.500 Z0.200 F6000\n", "G90\nG1 X100.000 Y84.500 Z1.200 F1200\n"]
+    assert sent_params() == ["G90\nG1 X100.000 Y84.500 Z0.200 F30000\n", "G90\nG1 X100.000 Y84.500 Z1.200 F3000\n"]
     assert server.printer.status()["pos"] == [100.0, 84.5, 1.2]
 
 
@@ -205,7 +207,7 @@ def test_draw_extrudes_for_line_length(port):
     post(c, "move", {"dz": -9.8})
     server.printer.client.sent.clear()
     assert post(c, "draw", {"dx": 20})[0] == 200
-    e = 20 * 0.42 * 0.2 / (math.pi * 0.875 ** 2) * 0.95
+    e = 20 * 0.5 * 0.2 / (math.pi * 0.875 ** 2) * 0.95
     assert sent_params() == [f"G90\nM83\nG1 X110.000 Y90.000 Z0.200 E{e:.5f} F1800\n"]
 
 
@@ -220,7 +222,8 @@ def test_draw_layer_height_and_fan(port):
         fans.append(server.printer.fan)
         p = [l for l in sent_params()[0].splitlines() if l.startswith("G1 X")][0]
         e = float(p.split(" E")[1].split()[0])
-        assert abs(e - 10 * 0.42 * 0.2 / (math.pi * 0.875 ** 2) * 0.95) < 1e-4
+        w = 0.5 if layer == 0 else 0.42
+        assert abs(e - 10 * w * 0.2 / (math.pi * 0.875 ** 2) * 0.95) < 1e-4
         post(c, "move", {"dz": 0.2})
     assert fans == [0, 0, 0, 40, 40]
     assert server.printer.status()["layer"] == 5
@@ -231,6 +234,10 @@ def test_draw_speed_capped_by_volumetric(port, monkeypatch):
     c = http.client.HTTPConnection("127.0.0.1", port)
     make_ready(c)
     post(c, "move", {"dz": -9.6})
+    server.printer.client.sent.clear()
+    post(c, "draw", {"dx": 10})
+    assert sent_params()[0].endswith("F2700\n")
+    post(c, "move", {"dz": 0.4})
     server.printer.client.sent.clear()
     post(c, "draw", {"dx": 10})
     assert sent_params()[0].endswith("F3214\n")
@@ -270,10 +277,11 @@ def test_extrude_typed_amount(port):
     assert post(c, "extrude", {"de": 3.5})[0] == 200
     assert post(c, "extrude", {"de": -0.8})[0] == 200
     assert post(c, "extrude", {"de": 0})[0] == 200
-    assert sent_params() == ["M83\nG1 E3.5 F150\n", "M83\nG1 E-0.8 F150\n"]
+    assert post(c, "extrude", {"de": 0.8})[0] == 200
+    assert sent_params() == ["M83\nG1 E3.5 F150\n", "M83\nG1 E-0.8 F1800\n", "M83\nG1 E0.8 F1800\n"]
     for bad in (25, -25, "x", float("inf")):
         assert post(c, "extrude", {"de": bad})[0] == 400
-    assert len(server.printer.client.sent) == 2
+    assert len(server.printer.client.sent) == 3
 
 
 def test_removed_actions_rejected(port):
