@@ -39,7 +39,7 @@ def reset():
     p.pos = None
     p.client.sent.clear()
     p.client.inject({"nozzle_temper": 25.0, "bed_temper": 25.0, "gcode_state": "IDLE",
-                     "nozzle_target_temper": 245, "bed_target_temper": 75})
+                     "nozzle_target_temper": 240, "bed_target_temper": 75})
     yield
     p.end_trial()
 
@@ -69,7 +69,7 @@ def make_ready(c):
     assert post(c, "start_trial")[0] == 200
     server.printer.client.inject({"bed_temper": 75.0})
     time.sleep(0.02)
-    server.printer.client.inject({"nozzle_temper": 245.0})
+    server.printer.client.inject({"nozzle_temper": 240.0})
     for _ in range(100):
         if server.printer.trial == "ready":
             break
@@ -90,9 +90,9 @@ def test_index_and_filaments(port):
     assert json.loads(c.getresponse().read()) == {"overture_petg": "Overture PETG"}
 
 
-def test_profile_matches_bambu_preset():
+def test_overture_trial_profile():
     f = server.FILAMENTS["overture_petg"]
-    assert (f["nozzle"], f["bed"], f["flow_ratio"], f["max_volumetric_speed"]) == (245, 75, 0.95, 9)
+    assert (f["nozzle"], f["bed"], f["flow_ratio"], f["max_volumetric_speed"]) == (240, 75, 0.95, 9)
 
 
 def test_controls_locked_until_trial_ready(port):
@@ -117,12 +117,12 @@ def test_start_trial_wipes_heats_bed_then_nozzle_purges_then_unlocks(port):
     assert len(server.printer.client.sent) == 3
     server.printer.client.inject({"bed_temper": 74.0})
     time.sleep(0.05)
-    assert sent_params()[3] == "M104 S245\n"
-    server.printer.client.inject({"nozzle_temper": 237.0})
+    assert sent_params()[3] == "M104 S240\n"
+    server.printer.client.inject({"nozzle_temper": 234.0})
     time.sleep(0.05)
     assert server.printer.trial == "heating" and len(server.printer.client.sent) == 4
     t0 = time.perf_counter()
-    server.printer.client.inject({"nozzle_temper": 241.0})
+    server.printer.client.inject({"nozzle_temper": 236.0})
     while server.printer.trial != "ready":
         time.sleep(0.0005)
     print(f"\nheated -> unlocked: {(time.perf_counter() - t0) * 1000:.3f}ms")
@@ -139,15 +139,15 @@ def test_start_trial_wipes_heats_bed_then_nozzle_purges_then_unlocks(port):
 def test_heater_drop_locks_reheats_and_unlocks(port):
     c = http.client.HTTPConnection("127.0.0.1", port)
     make_ready(c)
-    server.printer.client.inject({"nozzle_target_temper": 245, "bed_target_temper": 75})
+    server.printer.client.inject({"nozzle_target_temper": 240, "bed_target_temper": 75})
     time.sleep(0.1)
     server.printer.client.sent.clear()
     server.printer.client.inject({"nozzle_target_temper": 38, "nozzle_temper": 230.0})
     time.sleep(0.1)
     assert server.printer.trial == "reheating"
-    assert sent_params()[0] == "M104 S245\nM140 S75\n"
+    assert sent_params()[0] == "M104 S240\nM140 S75\n"
     assert post(c, "draw", {"dx": 1}) == (400, {"ok": False, "error": "trial reheating"})
-    server.printer.client.inject({"nozzle_target_temper": 245, "nozzle_temper": 244.0})
+    server.printer.client.inject({"nozzle_target_temper": 240, "nozzle_temper": 239.0})
     time.sleep(0.15)
     assert server.printer.trial == "ready"
     assert post(c, "move", {"dx": 1})[0] == 200
@@ -156,9 +156,9 @@ def test_heater_drop_locks_reheats_and_unlocks(port):
 def test_heat_keepalive_while_ready(port):
     c = http.client.HTTPConnection("127.0.0.1", port)
     make_ready(c)
-    server.printer.client.inject({"nozzle_target_temper": 245, "bed_target_temper": 75})
+    server.printer.client.inject({"nozzle_target_temper": 240, "bed_target_temper": 75})
     time.sleep(0.7)
-    assert sent_params().count("M104 S245\nM140 S75\n") >= 1
+    assert sent_params().count("M104 S240\nM140 S75\n") >= 1
     assert server.printer.trial == "ready"
 
 
@@ -208,7 +208,7 @@ def test_draw_extrudes_for_line_length(port):
     server.printer.client.sent.clear()
     assert post(c, "draw", {"dx": 20})[0] == 200
     e = 20 * 0.5 * 0.2 / (math.pi * 0.875 ** 2) * 0.95
-    assert sent_params() == [f"G90\nM83\nG1 X110.000 Y90.000 Z0.200 E{e:.5f} F1800\n"]
+    assert sent_params() == [f"G90\nM83\nG1 X110.000 Y90.000 Z0.200 E{e:.5f} F1200\n"]
 
 
 def test_draw_layer_height_and_fan(port):

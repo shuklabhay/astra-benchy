@@ -8,13 +8,17 @@ body{font-family:"Times New Roman",Times,serif;font-size:18px;margin:8px;backgro
 button,input,select{font-family:inherit;font-size:18px}
 input{width:5em}
 #cams{display:flex;gap:8px}
+#external{position:relative}
+#phone{width:100%;height:100%;object-fit:contain;cursor:pointer}
+#retry{all:unset;position:absolute;text-align:center;inset:0;margin:auto;background:black;color:white;cursor:pointer}
+#retry[hidden]{display:none}
 #cams>*{flex:1;min-width:0;aspect-ratio:4/3;max-height:55vh;background:#000;object-fit:contain}
 p{margin:10px 0}
 #status{white-space:pre-line;line-height:1.25;font-variant-numeric:tabular-nums}
 </style>
 </head>
 <body>
-<div id="cams"><img id="printer" alt="printer camera"><video id="phone" autoplay playsinline muted></video></div>
+<div id="cams"><img id="printer" alt="printer camera"><div id="external"><video id="phone" autoplay playsinline muted></video><button id="retry">connecting camera…</button></div></div>
 <p><select id="filament"></select> <button data-a="start_trial" id="start">start trial</button> <button data-a="end_trial" id="end">end trial</button></p>
 <p>x <input id="dx" value="0" inputmode="decimal"> y <input id="dy" value="0" inputmode="decimal"> z <input id="dz" value="0" inputmode="decimal"> mm <button data-m="move" class="g">move</button> <button data-m="draw" class="g">draw</button></p>
 <p>e <input id="de" value="0" inputmode="decimal"> mm <button data-e class="g">extrude</button></p>
@@ -80,19 +84,68 @@ es.onerror = () => $('status').textContent = 'server down';
   }
 })();
 
-async function startCam(id) {
-  if ($('phone').srcObject) $('phone').srcObject.getTracks().forEach(t => t.stop());
-  $('phone').srcObject = await navigator.mediaDevices.getUserMedia({video: id ? {deviceId: {exact: id}} : true});
+const phone = $('phone');
+const retry = $('retry');
+const media = navigator.mediaDevices;
+let connecting = false;
+const stop = stream => stream?.getTracks().forEach(track => track.stop());
+
+async function connectCamera(cycle = false) {
+  if (connecting) return;
+  connecting = true;
+  retry.disabled = true;
+  retry.textContent = 'connecting camera…';
+  let probe;
+  try {
+    if (!media?.getUserMedia) throw new Error('camera unavailable in this browser');
+    const cameras = async () => (await media.enumerateDevices()).filter(d => d.kind === 'videoinput');
+    let list = await cameras();
+    if (!list.some(d => d.label)) {
+      probe = await media.getUserMedia({video: true});
+      list = await cameras();
+    }
+    const cams = list.filter(d => !/facetime|built-in|macbook|desk view/i.test(d.label));
+    const current = phone.srcObject?.getVideoTracks()[0]?.getSettings().deviceId;
+    const preferred = cams.find(d => d.deviceId === localStorage.cam)
+      || cams.find(d => /iphone|toyota corolla/i.test(d.label)) || cams[0];
+    if (!preferred) throw new Error('iPhone camera not detected');
+    const next = cycle ? cams[(cams.findIndex(d => d.deviceId === current) + 1) % cams.length] : preferred;
+    if (current !== next.deviceId || !phone.srcObject?.active) {
+      stop(phone.srcObject);
+      if (probe?.getVideoTracks()[0]?.getSettings().deviceId === next.deviceId) {
+        phone.srcObject = probe;
+        probe = null;
+      } else {
+        stop(probe);
+        phone.srcObject = await media.getUserMedia({video: {deviceId: {exact: next.deviceId}}});
+      }
+      phone.srcObject.getVideoTracks()[0].onended = () => {
+        retry.textContent = 'camera disconnected · retry';
+        retry.hidden = false;
+      };
+    }
+    await phone.play();
+    if (cycle) localStorage.cam = next.deviceId;
+    retry.hidden = true;
+  } catch (err) {
+    stop(phone.srcObject);
+    phone.srcObject = null;
+    const message = {NotAllowedError: 'allow camera access', NotReadableError: 'camera busy', NotFoundError: 'camera not found'};
+    retry.textContent = (message[err.name] || err.message) + ' · retry';
+    retry.hidden = false;
+  } finally {
+    stop(probe);
+    retry.disabled = false;
+    connecting = false;
+  }
 }
-(async () => {
-  await startCam();
-  const cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
-  const order = [cams.find(c => c.deviceId === localStorage.cam), cams.find(c => /iphone/i.test(c.label)),
-    cams.find(c => !/facetime|built-in|macbook|desk view/i.test(c.label))].filter(Boolean);
-  let i = order.length ? cams.indexOf(order[0]) : 0;
-  if (cams[i]) await startCam(cams[i].deviceId);
-  $('phone').onclick = () => { i = (i + 1) % cams.length; localStorage.cam = cams[i].deviceId; startCam(cams[i].deviceId); };
-})();
+retry.onclick = () => connectCamera();
+phone.onclick = () => connectCamera(true);
+media?.addEventListener('devicechange', () => {
+  if (retry.hidden || connecting) return;
+  connectCamera();
+});
+connectCamera();
 </script>
 </body>
 </html>
