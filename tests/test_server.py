@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+os.environ["BAMBU_SHOW_CAMERA_FEED"] = "true"
 os.environ["BAMBU_MOCK"] = "1"
 os.environ["BAMBU_MOCK_FRAME_S"] = "0.02"
 os.environ["BAMBU_HEAT_GRACE_S"] = "0.05"
@@ -94,6 +95,23 @@ def test_camera_label_is_escaped():
     body = server.render_index('Phone "A" & <B>').decode()
     assert 'data-camera-name="Phone &quot;A&quot; &amp; &lt;B&gt;"' in body
     assert b'data-camera-name=""' in server.render_index("")
+
+
+def test_hidden_cameras(port, monkeypatch):
+    monkeypatch.setattr(server, "camera", None)
+    monkeypatch.setattr(server, "INDEX", server.render_index("Phone", show_camera=False))
+    c = http.client.HTTPConnection("127.0.0.1", port)
+    c.request("GET", "/")
+    body = c.getresponse().read().decode()
+    assert "camera intentionally hidden" in body
+    assert "getUserMedia" not in body and "/frame" not in body and "Phone" not in body
+    assert "start trial" in body and "/events" in body
+    for path in ("/frame?after=0", "/printer.mjpg"):
+        c.request("GET", path)
+        response = c.getresponse()
+        assert response.status == 404
+        response.read()
+    c.close()
 
 
 def test_overture_trial_profile():
