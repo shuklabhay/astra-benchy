@@ -25,6 +25,7 @@ EXTRUDE_FEED = 150
 FAST_E_MAX = 2.0
 FAST_E_F = 1800
 START_RETRACT = 0.8
+END_WIPE_MM = 1.0
 PURGE_X = (18.0, 78.0)
 PURGE_Y = 1.5
 PURGE_Z = 0.3
@@ -151,6 +152,8 @@ class Printer:
         self.trial = "idle"
         self.trial_id = 0
         self.pos = None
+        self.retracted = START_RETRACT
+        self.wipe_point = None
         self.layers = []
         self.fan = 0
         self.alock = threading.Lock()
@@ -302,6 +305,7 @@ class Printer:
         if not draw or xy < 1e-4:
             feed = Z_F if xy < 1e-4 else TRAVEL_F
             self.gcode(f"G90\nG1 {coords} F{feed}")
+            self.wipe_point = None
             self.pos = t
             return
         f = self.profile()
@@ -320,6 +324,11 @@ class Printer:
             lines.append(f"M106 P1 S{round(255 * fan / 100)}")
         lines.append(f"G1 {coords} E{e:.5f} F{v * 60:.0f}")
         self.gcode("\n".join(lines))
+        self.retracted = 0.0
+        self.wipe_point = None
+        if abs(t[2] - self.pos[2]) < 1e-6:
+            fraction = min(1.0, END_WIPE_MM / xy)
+            self.wipe_point = (t[0] - dx * fraction, t[1] - dy * fraction)
         self.pos = t
 
     def start_trial(self):
@@ -329,6 +338,8 @@ class Printer:
             return
         f = self.profile()
         self.trial_id += 1
+        self.retracted = START_RETRACT
+        self.wipe_point = None
         self.layers = []
         self.fan = 0
         self.gcode(f"M140 S{f['bed']}\nM104 S170\nM106 P1 S0\nG28")
@@ -342,15 +353,38 @@ class Printer:
         threading.Thread(target=self.run_trial, args=(self.trial_id,), daemon=True).start()
 
     def end_trial(self):
-        self.trial_id += 1
-        lines = ["M104 S0", "M140 S0", "M106 P1 S0"]
-        if self.pos:
-            z = min(self.pos[2] + 10, LIMITS["z"][1])
-            lines += ["G90", f"G1 Z{z:.3f} F{Z_F}", f"G1 Y{LIMITS['y'][1] - 10:g} F{TRAVEL_F}"]
-            self.pos = [self.pos[0], LIMITS["y"][1] - 10, z]
-        self.gcode("\n".join(lines))
-        self.fan = 0
-        self.trial = "idle"
+        with self.cond:
+            if self.trial == "idle":
+                return
+            self.trial_id += 1
+            lines = ["M104 S0", "M140 S0", "M106 P1 S0"]
+            if self.trial in ("ready", "reheating") and self.pos and not self.busy_printing():
+                x, y, z = self.pos
+                lines.append("G90")
+                clean = self.trial == "ready" and self.hot_enough()
+                remaining = START_RETRACT - self.retracted
+                if clean and remaining >= 0.001:
+                    lines.append("M83")
+                    if self.wipe_point and z >= max(self.layers):
+                        distance = math.dist((x, y), self.wipe_point)
+                        feed = max(1, int(FAST_E_F * min(1.0, distance / remaining)))
+                        x, y = self.wipe_point
+                        lines.append(f"G1 X{x:.3f} Y{y:.3f} E-{remaining:.3f} F{feed}")
+                    else:
+                        lines.append(f"G1 E-{remaining:.3f} F{FAST_E_F}")
+                top = max([z, *self.layers])
+                z = min(top + 10, LIMITS["z"][1])
+                lines.append(f"G1 Z{z:.3f} F{Z_F}")
+                if z > top:
+                    if clean and (self.layers or self.retracted < START_RETRACT):
+                        lines.extend(["G1 X0 F18000", "G1 X-13.0 F3000", "G1 X0 F18000"])
+                        x = 0.0
+                    y = LIMITS["y"][1] - 10
+                    lines.append(f"G1 Y{y:g} F{TRAVEL_F}")
+                self.pos = [x, y, z]
+            self.gcode("\n".join(lines))
+            self.fan = 0
+            self.set_trial("idle")
 
     def action(self, name, args):
         with self.alock:
@@ -370,6 +404,7 @@ class Printer:
             raise ValueError("nozzle cold")
         feed = FAST_E_F if de < 0 or de <= FAST_E_MAX else EXTRUDE_FEED
         self.gcode(f"M83\nG1 E{de:g} F{feed}")
+        self.retracted = max(0.0, self.retracted - de)
 
     def dispatch(self, name, args):
         if name == "end_trial":
