@@ -233,6 +233,7 @@ def test_move_clamped_to_bed(port):
 def test_draw_extrudes_for_line_length(port):
     c = http.client.HTTPConnection("127.0.0.1", port)
     make_ready(c)
+    assert post(c, "extrude", {"de": 0.8})[0] == 200
     post(c, "move", {"dz": -9.8})
     server.printer.client.sent.clear()
     assert post(c, "draw", {"dx": 20})[0] == 200
@@ -243,6 +244,7 @@ def test_draw_extrudes_for_line_length(port):
 def test_draw_layer_height_and_fan(port):
     c = http.client.HTTPConnection("127.0.0.1", port)
     make_ready(c)
+    assert post(c, "extrude", {"de": 0.8})[0] == 200
     post(c, "move", {"dz": -9.8})
     fans = []
     for layer in range(5):
@@ -262,6 +264,7 @@ def test_draw_speed_capped_by_volumetric(port, monkeypatch):
     monkeypatch.setattr(server, "DRAW_V", 100.0)
     c = http.client.HTTPConnection("127.0.0.1", port)
     make_ready(c)
+    assert post(c, "extrude", {"de": 0.8})[0] == 200
     post(c, "move", {"dz": -9.6})
     server.printer.client.sent.clear()
     post(c, "draw", {"dx": 10})
@@ -331,6 +334,7 @@ def test_trial_refused_while_printing_file(port):
 def test_action_latency(port):
     c = http.client.HTTPConnection("127.0.0.1", port)
     make_ready(c)
+    assert post(c, "extrude", {"de": 0.8})[0] == 200
     rtt, to_mqtt = [], []
     for i in range(2000):
         t0 = time.perf_counter()
@@ -458,6 +462,7 @@ def test_end_wipes_last_stroke_then_side_wiper(port, dx, dy, expected):
 def test_end_respects_manual_retract_and_travel(port, amount):
     c = http.client.HTTPConnection("127.0.0.1", port)
     make_ready(c)
+    assert post(c, "extrude", {"de": 0.8})[0] == 200
     post(c, "draw", {"dx": 3})
     post(c, "extrude", {"de": -amount})
     post(c, "move", {"dz": 1})
@@ -477,6 +482,7 @@ def test_cancel_heating_only_shuts_down(port):
 def test_end_at_z_limit_avoids_side_travel(port):
     c = http.client.HTTPConnection("127.0.0.1", port)
     make_ready(c)
+    assert post(c, "extrude", {"de": 0.8})[0] == 200
     post(c, "move", {"dz": 140})
     post(c, "draw", {"dx": 3})
     post(c, "end_trial")
@@ -620,3 +626,40 @@ def test_camera_ffmpeg_lookup(monkeypatch, primary, brew, expected):
 
     monkeypatch.setattr(camera_filter.shutil, "which", which)
     assert camera_filter.ffmpeg_path() == expected
+
+
+def test_recorded_benchy_start_requires_manual_prime(port):
+    c = http.client.HTTPConnection("127.0.0.1", port)
+    make_ready(c)
+    assert post(c, "move", {"dx": -41, "dy": -34})[0] == 200
+    assert post(c, "move", {"dz": -9.8})[0] == 200
+    for remaining in (0.8, 0.5):
+        before = sent_params()
+        assert server.printer.status()["retracted_mm"] == remaining
+        code, body = post(c, "draw", {"dx": 16})
+        assert code == 400 and f"+{remaining} mm" in body["error"]
+        assert sent_params() == before
+        assert server.printer.status()["pos"] == [49, 56, 0.2]
+        assert server.printer.status()["layer"] == 0
+        assert post(c, "extrude", {"de": 0.3 if remaining == 0.8 else 0.5})[0] == 200
+    assert server.printer.status()["retracted_mm"] == 0
+    assert post(c, "draw", {"dx": 16})[0] == 200
+    assert server.printer.status()["pos"] == [65, 56, 0.2]
+    assert post(c, "extrude", {"de": -0.8})[0] == 200
+    assert post(c, "move", {"dz": 5})[0] == 200
+    assert post(c, "draw", {"dx": 1})[0] == 400
+    assert server.printer.status()["layer"] == 1
+    c.close()
+
+
+def test_cold_draw_does_not_change_layer_or_position(port):
+    c = http.client.HTTPConnection("127.0.0.1", port)
+    make_ready(c)
+    assert post(c, "extrude", {"de": 0.8})[0] == 200
+    server.printer.client.inject({"nozzle_temper": 100})
+    before = sent_params()
+    assert post(c, "draw", {"dx": 1})[0] == 400
+    assert sent_params() == before
+    assert server.printer.status()["pos"] == [90, 90, 10]
+    assert server.printer.status()["layer"] == 0
+    c.close()
