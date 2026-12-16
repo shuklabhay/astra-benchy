@@ -3,6 +3,3 @@ name = "astra-benchy"
 version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = ["paho-mqtt>=2.0"]
-
-[dependency-groups]
-dev = ["pytest>=8"]
