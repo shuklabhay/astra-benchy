@@ -73,7 +73,7 @@ wheels = [
 ]
 
 [[package]]
-name = "skydive-benchy"
+name = "astra-benchy"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
