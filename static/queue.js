@@ -13,11 +13,10 @@ function entry(name, args) {
 
 function log(row, state) {
   const list = $('history');
-  const follow = list.scrollHeight - list.clientHeight - list.scrollTop < 4;
   row.textContent += ' · ' + state;
-  list.append(row);
-  if (list.childElementCount > 150) list.firstElementChild.remove();
-  if (follow) list.scrollTop = list.scrollHeight;
+  list.prepend(row);
+  if (list.childElementCount > 150) list.lastElementChild.remove();
+  list.scrollTop = 0;
 }
 
 function resetQueue() {
