@@ -6,7 +6,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from camera_filter import BAMBU_FILTER
+from camera_filter import BAMBU_FILTER, ffmpeg_path
 
 
 class Recording:
@@ -25,7 +25,7 @@ class Recording:
         self.last_upload = time.monotonic()
         self.failed = False
         self.encoder = subprocess.Popen([
-            "ffmpeg", "-loglevel", "error", "-probesize", "32", "-use_wallclock_as_timestamps", "1",
+            ffmpeg_path(), "-loglevel", "error", "-probesize", "32", "-use_wallclock_as_timestamps", "1",
             "-f", "mjpeg", "-i", "pipe:0", "-an", "-vf", BAMBU_FILTER, "-c:v", "libx264", "-preset", "veryfast",
             "-pix_fmt", "yuv420p", "-fps_mode", "vfr", "-movflags", "+frag_keyframe+empty_moov",
             "-bf", "0", "-g", "10", str(self.bambu)

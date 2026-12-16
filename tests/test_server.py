@@ -601,3 +601,22 @@ def test_idle_heater_recovery_does_not_move(port):
     server.printer.client.inject({"nozzle_target_temper": 0})
     assert server.printer.trial == "idle"
     c.close()
+
+
+@pytest.mark.parametrize("primary,brew,expected", [
+    ("/custom/ffmpeg", "/opt/homebrew/bin/ffmpeg", "/custom/ffmpeg"),
+    (None, "/opt/homebrew/bin/ffmpeg", "/opt/homebrew/bin/ffmpeg"),
+    (None, None, "ffmpeg"),
+])
+def test_camera_ffmpeg_lookup(monkeypatch, primary, brew, expected):
+    import camera_filter
+
+    def which(name, path=None):
+        assert name == "ffmpeg"
+        if path is None:
+            return primary
+        assert path == "/opt/homebrew/bin:/usr/local/bin"
+        return brew
+
+    monkeypatch.setattr(camera_filter.shutil, "which", which)
+    assert camera_filter.ffmpeg_path() == expected
