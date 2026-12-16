@@ -566,7 +566,7 @@ class Camera:
             return self.preview_frame
 
     def run_mock(self):
-        path = Path(os.environ.get("BAMBU_MOCK_JPEG", ROOT / "tmp_astra-benchy" / "frame.jpg"))
+        path = Path(os.environ.get("BAMBU_MOCK_JPEG", ROOT / "tmp_llm-benchy" / "frame.jpg"))
         if not path.exists():
             return
         jpg = path.read_bytes()
@@ -603,7 +603,7 @@ class Camera:
 
 
 def claim_controller():
-    folder = ROOT / "tmp_astra-benchy"
+    folder = ROOT / "tmp_llm-benchy"
     folder.mkdir(exist_ok=True)
     lock = (folder / "controller.lock").open("a+")
     try:
@@ -624,7 +624,7 @@ if __name__ == "__main__" and not MOCK:
 printer = Printer()
 SHOW_CAMERA_FEED = ENV.get("BAMBU_SHOW_CAMERA_FEED", "true").lower() in ("true", "1")
 camera = Camera() if SHOW_CAMERA_FEED else None
-recorder = Recorder(ROOT / "tmp_astra-benchy" / "recordings", Path.home() / "Downloads")
+recorder = Recorder(ROOT / "tmp_llm-benchy" / "recordings", Path.home() / "Downloads")
 
 
 def render_index(camera_name, show_camera=SHOW_CAMERA_FEED):
