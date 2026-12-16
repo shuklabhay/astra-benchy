@@ -12,6 +12,11 @@ body:has(#cams.expanded){overflow:hidden}
 .viewer-control:hover{background:#333}
 #close-cameras{top:8px;right:8px;z-index:1;font-size:24px;line-height:1}
 .zoom{bottom:8px;right:8px}
+.overview{display:none;position:absolute;top:10px;right:10px;width:clamp(76px,21%,148px);pointer-events:none;outline:1px solid #fff7;background:#111;opacity:.88}
+#cams.expanded .zoomed .overview{display:block}
+@media(max-height:calc(112.5vw + 84px)) and (max-width:calc(88.89vh + 80px)){
+  #cams.expanded .feed:first-of-type .overview{right:48px}
+}
 </style>
 <div id="cams" aria-label="Cameras">
   <button class="viewer-control" id="close-cameras" aria-label="Close cameras">×</button>
@@ -49,14 +54,48 @@ for (const feed of cams.querySelectorAll('.feed')) {
   const media = feed.querySelector('img,video');
   const name = media.id === 'printer' ? 'printer' : 'external';
   const zoom = $('zoom-control').content.firstElementChild.cloneNode(true);
-  feed.append(zoom);
+  const overview = document.createElement('canvas');
+  overview.width = 320;
+  overview.height = 180;
+  overview.className = 'overview';
+  overview.setAttribute('aria-hidden', 'true');
+  const ctx = overview.getContext('2d');
+  feed.append(zoom, overview);
+  let refresh;
   let scale = 1, x = 0, y = 0, drag;
+
+  function paintOverview() {
+    const w = media.videoWidth || media.naturalWidth;
+    const h = media.videoHeight || media.naturalHeight;
+    if (!w || !h || (media.tagName === 'VIDEO' && media.readyState < 2)) return;
+    const {width, height} = overview;
+    const fit = Math.min(width / w, height / h);
+    ctx.clearRect(0, 0, width, height);
+    ctx.drawImage(media, (width - w * fit) / 2, (height - h * fit) / 2, w * fit, h * fit);
+    const left = -x * width / scale, top = -y * height / scale;
+    const vw = width / scale, vh = height / scale;
+    ctx.beginPath();
+    ctx.rect(0, 0, width, height);
+    ctx.rect(left, top, vw, vh);
+    ctx.fillStyle = 'rgba(0,0,0,.46)';
+    ctx.fill('evenodd');
+    ctx.strokeStyle = 'white';
+    ctx.lineWidth = 5;
+    ctx.strokeRect(left + 2.5, top + 2.5, vw - 5, vh - 5);
+  }
 
   function update(left, top) {
     x = Math.max(1 - scale, Math.min(0, left));
     y = Math.max(1 - scale, Math.min(0, top));
     media.style.transform = scale === 1 ? '' : `translate(${100*x}%,${100*y}%) scale(${scale})`;
     feed.classList.toggle('zoomed', scale > 1);
+    if (scale > 1) {
+      paintOverview();
+      refresh ??= setInterval(paintOverview, 200);
+    } else {
+      clearInterval(refresh);
+      refresh = null;
+    }
     zoom.querySelector('span').textContent = scale + '×';
     zoom.title = scale === 4 ? 'Reset ' + name + ' camera' : 'Zoom ' + name + ' camera to ' + scale * 2 + '×';
     zoom.setAttribute('aria-label', zoom.title);
