@@ -1,3 +1,13 @@
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <filter id="bambu-balance" color-interpolation-filters="sRGB">
+    <feComponentTransfer>
+      <feFuncR type="table" tableValues="0 .18 .32 .44 .55 .66 .77 .87 .99"/>
+      <feFuncG type="table" tableValues="0 .16 .29 .41 .53 .64 .75 .86 .98"/>
+      <feFuncB type="table" tableValues="0 .26 .40 .52 .63 .73 .83 .92 1"/>
+    </feComponentTransfer>
+    <feColorMatrix type="saturate" values=".65"/>
+  </filter>
+</svg>
 <div id="cams"><img id="printer" alt="printer camera"><div id="external"><video id="phone" data-camera-name="__CAMERA_NAME__" autoplay playsinline muted></video><button id="retry">connecting camera…</button></div></div>
 <script type="module">
 const $ = id => document.getElementById(id);
