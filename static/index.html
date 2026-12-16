@@ -21,7 +21,19 @@ input{width:5em}
 #cams>*{flex:1;min-width:0;aspect-ratio:4/3;max-height:55vh;background:#000;object-fit:contain}
 p{margin:10px 0}
 #status{white-space:pre-line;line-height:1.25;font-variant-numeric:tabular-nums}
-body{padding-bottom:60px}
+body{padding-bottom:40px}
+body:has(#cams.expanded) #activity{visibility:hidden}
+#activity{font-variant-numeric:tabular-nums}
+#activity header,#marker{display:flex;align-items:center;gap:8px}
+#activity header{margin-bottom:4px;flex-wrap:wrap}
+#clear{margin-left:auto}
+#activity section{height:5em;line-height:1.25;overflow:auto;overflow-anchor:none;overflow-wrap:anywhere}
+#history{display:flex;flex-direction:column}
+#history::before{content:"";margin-top:auto}
+#activity section>div{white-space:pre-wrap}
+#marker::before,#marker::after{content:"";height:1px;background:currentColor;flex:1}
+#marker{margin:3px 0}
+#err:empty{display:none}
 #recording{position:fixed;right:0;bottom:0;display:flex;align-items:center;gap:10px}
 #record{width:28px;height:28px;padding:0;border:0;background:transparent;display:grid;place-items:center;cursor:pointer}
 #record::before{content:"";width:10px;height:10px;border-radius:50%;background:#dc2626}
@@ -37,17 +49,18 @@ __CAMERAS__
 <p>x <input id="dx" value="0" inputmode="decimal"> y <input id="dy" value="0" inputmode="decimal"> z <input id="dz" value="0" inputmode="decimal"> mm <button data-m="move" class="g" disabled>move</button> <button data-m="draw" class="g" disabled>draw</button></p>
 <p>e <input id="de" title="Filament travel in mm. Positive feeds, negative retracts." value="0" inputmode="decimal"> mm <button data-e class="g" disabled>extrude</button> <span id="prime"></span></p>
 <p id="status">connecting</p>
-<p id="err"></p>
+<p id="err" role="alert"></p>
+<aside id="activity" aria-label="Action log">
+  <header>Action log · <span id="count">0 queued</span><button id="clear" disabled>clear queue</button></header>
+  <section id="history" aria-label="History"></section>
+  <div id="marker" title="Sent to controller above · waiting below · motion timing estimated">now</div>
+  <section id="waiting" aria-label="Queued actions"></section>
+</aside>
 <script>
 const $ = id => document.getElementById(id);
 const num = id => Number($(id).value.trim() || 0);
 
-function act(name, args = {}) {
-  $('err').textContent = '';
-  fetch('/action/' + name, {method: 'POST', body: JSON.stringify(args), keepalive: true})
-    .then(r => r.json()).then(j => $('err').textContent = j.ok ? '' : 'Error: ' + j.error)
-    .catch(() => $('err').textContent = 'Error: server down');
-}
+__QUEUE__
 
 function bind(b, fn) {
   b.addEventListener('pointerdown', e => { if (e.button === 0 && !b.disabled) fn(); });
@@ -55,8 +68,8 @@ function bind(b, fn) {
 }
 document.querySelectorAll('button[data-a]').forEach(b => bind(b, () => act(b.dataset.a)));
 document.querySelectorAll('button[data-m]').forEach(b => bind(b, () =>
-  act(b.dataset.m, {dx: num('dx'), dy: num('dy'), dz: num('dz')})));
-bind(document.querySelector('button[data-e]'), () => act('extrude', {de: num('de')}));
+  enqueue(b.dataset.m, {dx: num('dx'), dy: num('dy'), dz: num('dz')})));
+bind(document.querySelector('button[data-e]'), () => enqueue('extrude', {de: num('de')}));
 
 fetch('/filaments').then(r => r.json()).then(f => {
   for (const [k, v] of Object.entries(f)) $('filament').add(new Option(v, k));
@@ -80,10 +93,11 @@ function renderStatus(s) {
     `nozzle ${temp(s.nozzle, s.nozzle_target)} · bed ${temp(s.bed, s.bed_target)}`,
     `commanded (${pos}) mm`,
   ].filter(Boolean).join('\n');
-  document.querySelectorAll('.g').forEach(b => b.disabled = locked || s.trial_error || s.trial !== 'ready');
+  if (!active(s) || waiting.some(item => item.token !== s.trial_token)) resetQueue();
+  updateQueue();
+  drain();
   const prime = s.retracted_mm > 0;
   $('prime').textContent = prime ? `retracted · extrude +${s.retracted_mm} mm before drawing` : '';
-  if (prime) document.querySelector('[data-m="draw"]').disabled = true;
   $('start').disabled = locked || s.control_blocked || pending || s.trial !== 'idle';
   $('end').disabled = locked || (s.trial === 'idle' && !pending);
   $('filament').disabled = $('start').disabled;
@@ -91,6 +105,8 @@ function renderStatus(s) {
   window.dispatchEvent(new CustomEvent('recording-state', {detail: s.recording}));
 }
 function offline() {
+  lastStatus = null;
+  resetQueue();
   $('status').textContent = 'Reconnecting to printer controller…';
   document.querySelectorAll('.g,#start,#end,#filament').forEach(b => b.disabled = true);
 }

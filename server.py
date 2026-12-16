@@ -4,6 +4,7 @@ import json
 import math
 import os
 import re
+import secrets
 import socket
 import ssl
 import struct
@@ -162,6 +163,7 @@ class Printer:
         self.progress = ""
         self.trial_error = ""
         self.trial_id = 0
+        self.trial_token = None
         self.pos = None
         self.retracted = START_RETRACT
         self.wipe_point = None
@@ -239,6 +241,7 @@ class Printer:
                 "bed_target": s.get("bed_target_temper"),
                 "state": s.get("gcode_state"),
                 "trial": self.trial,
+                "trial_token": self.trial_token,
                 "progress": self.progress,
                 "control_blocked": self.control_blocked(),
                 "trial_error": CONTROL_ERROR if self.control_blocked() else self.trial_error,
@@ -372,7 +375,7 @@ class Printer:
             self.gcode(f"G90\nG1 {coords} F{feed}")
             self.wipe_point = None
             self.pos = t
-            return
+            return math.hypot(xy, dz) * 60 / feed
         if self.retracted > 0:
             raise ValueError(f"Extrude +{self.retracted:g} mm before drawing")
         if not self.hot_enough():
@@ -398,6 +401,7 @@ class Printer:
             fraction = min(1.0, END_WIPE_MM / xy)
             self.wipe_point = (t[0] - dx * fraction, t[1] - dy * fraction)
         self.pos = t
+        return math.hypot(xy, dz) / v
 
     def start_trial(self):
         if self.trial in ("heating", "ready", "reheating"):
@@ -410,6 +414,7 @@ class Printer:
         self.trial_error = ""
         self.pos = None
         self.trial_id += 1
+        self.trial_token = secrets.token_hex(16)
         self.retracted = START_RETRACT
         self.wipe_point = None
         self.layers = []
@@ -438,6 +443,7 @@ class Printer:
                 self.request_status()
                 return
             self.trial_id += 1
+            self.trial_token = None
             lines = ["M104 S0", "M140 S0", "M106 P1 S0"]
             if self.trial in ("ready", "reheating") and self.pos and not self.trial_error:
                 x, y, z = self.pos
@@ -486,8 +492,11 @@ class Printer:
                 raise ValueError("printer offline")
             if name != "end_trial" and self.busy_printing():
                 raise ValueError("printer busy")
-            self.dispatch(name, args)
+            if "trial_token" in args and args["trial_token"] != self.trial_token:
+                raise ValueError("trial changed")
+            duration = self.dispatch(name, args)
             self.bump()
+            return duration
 
     def extrude(self, args):
         try:
@@ -503,6 +512,7 @@ class Printer:
         feed = FAST_E_F if de < 0 or de <= FAST_E_MAX else EXTRUDE_FEED
         self.gcode(f"M83\nG1 E{de:g} F{feed}")
         self.retracted = max(0.0, round(self.retracted - de, 5))
+        return abs(de) * 60 / feed
 
     def dispatch(self, name, args):
         if name == "end_trial":
@@ -522,9 +532,9 @@ class Printer:
         elif self.trial != "ready":
             raise ValueError("start trial first" if self.trial == "idle" else f"trial {self.trial}")
         elif name == "extrude":
-            self.extrude(args)
+            return self.extrude(args)
         else:
-            self.move(args, name == "draw")
+            return self.move(args, name == "draw")
 
 
 class Camera:
@@ -619,6 +629,7 @@ recorder = Recorder(ROOT / "tmp_astra-benchy" / "recordings", Path.home() / "Dow
 
 def render_index(camera_name, show_camera=SHOW_CAMERA_FEED):
     template = (ROOT / "static" / "index.html").read_text()
+    template = template.replace("__QUEUE__", (ROOT / "static" / "queue.js").read_text())
     cameras = "<p>camera intentionally hidden</p>"
     if show_camera:
         cameras = (ROOT / "static" / "cameras.html").read_text().strip()
@@ -769,8 +780,8 @@ class Handler(BaseHTTPRequestHandler):
             args = json.loads(raw) if raw else {}
             if not isinstance(args, dict):
                 raise ValueError("bad body")
-            printer.action(self.path[8:], args)
-            self.send_json(200, {"ok": True})
+            duration = printer.action(self.path[8:], args)
+            self.send_json(200, {"ok": True, "seconds": duration or 0})
         except ValueError as e:
             self.send_json(400, {"ok": False, "error": str(e)})
 
