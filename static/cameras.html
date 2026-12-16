@@ -1,6 +1,98 @@
-<div id="cams"><img id="printer" alt="printer camera"><div id="external"><video id="phone" data-camera-name="__CAMERA_NAME__" autoplay playsinline muted></video><button id="retry">connecting camera…</button></div></div>
+<style>
+.feed{position:relative;overflow:hidden}
+.feed img,.feed video{display:block;width:100%;height:100%;object-fit:contain}
+#cams:not(.expanded) .viewer-control{display:none}
+body:has(#cams.expanded){overflow:hidden}
+#cams.expanded{position:fixed;inset:0;z-index:2;background:#101010;flex-direction:column;align-items:center;justify-content:center;padding:8px;gap:8px}
+#cams.expanded .feed{flex:none;width:min(100%,calc((100dvh - 24px) * 8 / 9));aspect-ratio:16/9;touch-action:none;user-select:none}
+#cams.expanded :is(img,video){cursor:zoom-in;transform-origin:0 0}
+#cams.expanded .zoomed :is(img,video){cursor:grab}
+#cams.expanded .zoomed :is(img,video):active{cursor:grabbing}
+.viewer-control{position:absolute;display:flex;gap:6px;align-items:center;color:white;font:14px system-ui;background:#111c;padding:6px 9px;border-radius:6px;border:0;cursor:pointer}
+.viewer-control:hover{background:#333}
+#close-cameras{top:8px;right:8px;z-index:1;font-size:24px;line-height:1}
+.zoom{bottom:8px;right:8px}
+</style>
+<div id="cams" aria-label="Cameras">
+  <button class="viewer-control" id="close-cameras" aria-label="Close cameras">×</button>
+  <div class="feed"><img id="printer" alt="printer camera" draggable="false"></div>
+  <div class="feed" id="external"><video id="phone" data-camera-name="__CAMERA_NAME__" autoplay playsinline muted></video><button id="retry">connecting camera…</button></div>
+</div>
+<template id="zoom-control">
+  <button class="viewer-control zoom">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+      <circle cx="10" cy="10" r="7"/><path d="M15 15l6 6M6 10h8M10 6v8"/>
+    </svg>
+    <span>1×</span>
+  </button>
+</template>
 <script type="module">
 const $ = id => document.getElementById(id);
+const cams = $('cams');
+const open = $('view-cameras');
+const close = $('close-cameras');
+open.hidden = false;
+
+function showViewer(active) {
+  cams.classList.toggle('expanded', active);
+  for (const element of document.querySelectorAll('body > p, #recording')) element.inert = active;
+  if (!active) cams.dispatchEvent(new Event('resetzoom'));
+  (active ? close : open).focus({preventScroll: true});
+}
+open.onclick = () => showViewer(true);
+close.onclick = () => showViewer(false);
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && cams.classList.contains('expanded')) showViewer(false);
+});
+
+for (const feed of cams.querySelectorAll('.feed')) {
+  const media = feed.querySelector('img,video');
+  const name = media.id === 'printer' ? 'printer' : 'external';
+  const zoom = $('zoom-control').content.firstElementChild.cloneNode(true);
+  feed.append(zoom);
+  let scale = 1, x = 0, y = 0, drag;
+
+  function update(left, top) {
+    x = Math.max(1 - scale, Math.min(0, left));
+    y = Math.max(1 - scale, Math.min(0, top));
+    media.style.transform = scale === 1 ? '' : `translate(${100*x}%,${100*y}%) scale(${scale})`;
+    feed.classList.toggle('zoomed', scale > 1);
+    zoom.querySelector('span').textContent = scale + '×';
+    zoom.title = scale === 4 ? 'Reset ' + name + ' camera' : 'Zoom ' + name + ' camera to ' + scale * 2 + '×';
+    zoom.setAttribute('aria-label', zoom.title);
+  }
+  function magnify(u, v) {
+    scale = scale === 4 ? 1 : scale * 2;
+    update(0.5 - (u - x) * 2, 0.5 - (v - y) * 2);
+  }
+  zoom.onclick = () => magnify(0.5, 0.5);
+  cams.addEventListener('resetzoom', () => {
+    drag = null;
+    scale = 1;
+    update(0, 0);
+  });
+  update(0, 0);
+
+  media.onpointerdown = e => {
+    if (!cams.classList.contains('expanded') || !e.isPrimary || e.button !== 0) return;
+    media.setPointerCapture(e.pointerId);
+    drag = {id:e.pointerId, startX:e.clientX, startY:e.clientY, x, y};
+  };
+  media.onpointermove = e => {
+    if (drag?.id !== e.pointerId) return;
+    const dx = e.clientX - drag.startX, dy = e.clientY - drag.startY;
+    if (Math.hypot(dx, dy) > 4) drag.moved = true;
+    if (drag.moved) update(drag.x + dx/feed.clientWidth, drag.y + dy/feed.clientHeight);
+  };
+  media.onpointerup = e => {
+    if (drag?.id !== e.pointerId || drag.moved) return;
+    const rect = feed.getBoundingClientRect();
+    magnify((e.clientX - rect.left)/rect.width, (e.clientY - rect.top)/rect.height);
+  };
+  media.onlostpointercapture = e => {
+    if (drag?.id === e.pointerId) drag = null;
+  };
+}
 
 (async () => {
   let fid = 0;

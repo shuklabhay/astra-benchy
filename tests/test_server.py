@@ -89,8 +89,9 @@ def test_index_and_filaments(port):
     r = c.getresponse()
     body = r.read().decode()
     assert r.status == 200 and "<button" in body
+    assert 'id="view-cameras"' in body and 'id="close-cameras"' in body
     assert "gradient" not in body and "shadow" not in body and "<hr" not in body
-    assert all(line.startswith("#record") for line in body.splitlines() if "border" in line)
+    assert all(line.startswith(("#record", ".viewer-control")) for line in body.splitlines() if "border" in line)
     assert 'aria-label="Start recording both cameras"' in body
     assert 'type="range"' not in body and 'type="number"' not in body
     c.request("GET", "/filaments")
@@ -110,6 +111,7 @@ def test_hidden_cameras(port, monkeypatch):
     c.request("GET", "/")
     body = c.getresponse().read().decode()
     assert "camera intentionally hidden" in body
+    assert 'id="zoom-control"' not in body
     assert "getUserMedia" not in body and "/frame" not in body and "Phone" not in body
     assert "start trial" in body and "/events" in body
     for path in ("/frame?after=0", "/preview?after=0", "/printer.mjpg"):
