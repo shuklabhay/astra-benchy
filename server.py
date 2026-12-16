@@ -482,12 +482,17 @@ class Camera:
 
 
 printer = Printer()
-camera = Camera()
+SHOW_CAMERA_FEED = ENV.get("BAMBU_SHOW_CAMERA_FEED", "true").lower() in ("true", "1")
+camera = Camera() if SHOW_CAMERA_FEED else None
 
 
-def render_index(camera_name):
+def render_index(camera_name, show_camera=SHOW_CAMERA_FEED):
     template = (ROOT / "static" / "index.html").read_text()
-    return template.replace("__CAMERA_NAME__", html.escape(camera_name)).encode()
+    cameras = "<p>camera intentionally hidden</p>"
+    if show_camera:
+        cameras = (ROOT / "static" / "cameras.html").read_text().strip()
+        cameras = cameras.replace("__CAMERA_NAME__", html.escape(camera_name))
+    return template.replace("__CAMERAS__", cameras).encode()
 
 
 INDEX = render_index(ENV.get("BAMBU_CAMERA_NAME", ""))
@@ -531,9 +536,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, {k: v["name"] for k, v in FILAMENTS.items()})
         elif self.path == "/events":
             self.events()
-        elif self.path == "/printer.mjpg":
+        elif camera is not None and self.path == "/printer.mjpg":
             self.stream()
-        elif self.path.startswith("/frame"):
+        elif camera is not None and self.path.startswith("/frame"):
             self.one_frame()
         else:
             self.send_json(404, {"ok": False})
