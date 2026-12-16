@@ -229,6 +229,7 @@ class Printer:
                 "pos": [round(v, 2) for v in self.pos] if self.pos else None,
                 "layer": len([z for z in self.layers if self.pos and z <= self.pos[2] + 1e-6]),
                 "fan": self.fan,
+                "retracted_mm": self.retracted if self.trial in ("ready", "reheating") else None,
                 "filament": f["name"],
                 "profile": {"nozzle": f["nozzle"], "bed": f["bed"]},
             }
@@ -335,6 +336,10 @@ class Printer:
             self.wipe_point = None
             self.pos = t
             return
+        if self.retracted > 0:
+            raise ValueError(f"Extrude +{self.retracted:g} mm before drawing")
+        if not self.hot_enough():
+            raise ValueError("nozzle cold")
         f = self.profile()
         h = self.layer_height(t[2])
         area = math.pi * (f["diameter"] / 2) ** 2
@@ -351,7 +356,6 @@ class Printer:
             lines.append(f"M106 P1 S{round(255 * fan / 100)}")
         lines.append(f"G1 {coords} E{e:.5f} F{v * 60:.0f}")
         self.gcode("\n".join(lines))
-        self.retracted = 0.0
         self.wipe_point = None
         if abs(t[2] - self.pos[2]) < 1e-6:
             fraction = min(1.0, END_WIPE_MM / xy)
@@ -452,7 +456,7 @@ class Printer:
             raise ValueError("nozzle cold")
         feed = FAST_E_F if de < 0 or de <= FAST_E_MAX else EXTRUDE_FEED
         self.gcode(f"M83\nG1 E{de:g} F{feed}")
-        self.retracted = max(0.0, self.retracted - de)
+        self.retracted = max(0.0, round(self.retracted - de, 5))
 
     def dispatch(self, name, args):
         if name == "end_trial":
