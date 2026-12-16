@@ -103,7 +103,7 @@ if (lastStatus) syncRecording(lastStatus.recording);
 if (visible) {
   retry.onclick = () => connectCamera();
   phone.onclick = () => {
-    if (!button.disabled && !recorder) connectCamera(true);
+    if (!phone.closest(".expanded") && !button.disabled && !recorder) connectCamera(true);
   };
   media?.addEventListener('devicechange', () => {
     if (retry.hidden && !connecting && !button.disabled && !recorder) connectCamera();
