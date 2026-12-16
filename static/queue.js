@@ -4,11 +4,72 @@ let received = 0;
 let sending = false;
 let recent = [];
 let historyKey = '';
+let previewKey = '';
+let previewTimer;
+let previewRequest;
+let preview;
+let queueEnabled = false;
 
 const windowSize = q => Math.floor(q.maxSeconds / q.minSeconds);
 
 function draft() {
   return editor.value.split('\n').map(line => line.trim()).filter(Boolean);
+}
+
+function showPreview(queued) {
+  if (!preview) return;
+  const {seconds,endpoint,times,length,idle} = preview;
+  let available = lastStatus.queue.maxSeconds - queued;
+  let fits = 0;
+  for (const time of times) {
+    if (time > available + 1e-8) break;
+    available -= time;
+    fits++;
+  }
+  $('submit-batch').disabled = !queueEnabled || !fits;
+  const text = [
+    length + (length === 1 ? ' line' : ' lines') + ' · ' + seconds.toFixed(1) + ' s (est.)',
+    'Draft end · ' + xyz(endpoint),
+    idle ? 'From trial start' : '',
+    fits < length ? fits + ' of ' + length + ' lines fit' : ''
+  ].filter(Boolean).join('\n');
+  if ($('batch-info').textContent !== text) $('batch-info').textContent = text;
+}
+
+function updatePreview(s, lines, bad) {
+  const tail = s?.queue.pending.at(-1);
+  const key = s && lines.length && bad < 0 && !s.queue.inspecting && s.trial !== 'stopping' ?
+    JSON.stringify([editor.value,s.trial_token,s.trial,s.filament_id,tail?.id,tail?.lines.length,
+                    s.queue.endpoint,tail ? null : s.retracted_mm]) : '';
+  if (key && key === previewKey) return;
+  previewKey = key;
+  clearTimeout(previewTimer);
+  previewRequest?.abort();
+  preview = null;
+  const info = $('batch-info');
+  info.classList.toggle('invalid',bad >= 0);
+  info.textContent = bad >= 0 ? 'Check movement ' + (bad+1) :
+    lines.length ? lines.length + (lines.length === 1 ? ' line' : ' lines') : '';
+  if (!key) return;
+  const request = previewRequest = new AbortController();
+  previewTimer = setTimeout(async () => {
+    try {
+      const response = await fetch('/action/preview', {
+        method:'POST', body:JSON.stringify({lines}), signal:request.signal
+      });
+      const result = await response.json();
+      if (request.signal.aborted) return;
+      if (!result.ok) {
+        info.classList.add('invalid');
+        info.textContent = result.error;
+        return;
+      }
+      preview = {...result, length:lines.length, idle:s.trial === 'idle'};
+      updateBudget(true);
+    } catch {
+      if (!request.signal.aborted) info.textContent = 'Draft estimate unavailable';
+    }
+  }, 120);
 }
 
 function loadLines(lines) {
@@ -24,11 +85,8 @@ function updateBudget(force = false) {
   if (!q || (!force && !q.current)) return;
   const elapsed = Math.min(q.remaining, (performance.now() - received) / 1000);
   const seconds = Math.max(0, q.seconds - elapsed);
+  showPreview(seconds);
   $('count').textContent = seconds ? seconds.toFixed(1) + ' / ' + q.maxSeconds + ' s queued (est.)' : '';
-  if (q.current && q.estimated && lastStatus.pos) {
-    const ratio = Math.max(0, q.remaining - elapsed) / q.current.duration;
-    $('estimate').textContent = xyz(lastStatus.pos.map((v,i) => v + ratio * (q.current.start[i] - v)));
-  }
 }
 
 function history(q) {
@@ -67,13 +125,12 @@ function updateQueue() {
     return !['move','draw','extrude'].includes(name) || args.length !== (feed ? 1 : 3) ||
       args.some(v => !/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(v) || Math.abs(Number(v)) > (feed ? 20 : 180));
   });
-  $('batch-info').textContent = bad >= 0 ? 'Check movement ' + (bad+1) :
-    lines.length ? lines.length + (lines.length === 1 ? ' line' : ' lines') : '';
-  $('batch-info').classList.toggle('invalid',bad >= 0);
+  updatePreview(s, lines, bad);
   if (q) history(q);
   const available = active && !q.inspecting && q.seconds <= q.maxSeconds - q.minSeconds;
   const tail = q?.pending.at(-1);
-  $('submit-batch').disabled = !available || !lines.length || bad >= 0;
+  queueEnabled = available && lines.length > 0 && bad < 0;
+  $('submit-batch').disabled = !queueEnabled;
 
   const latest = recent[0];
   $('repeat').disabled = !available || !latest || latest.id <= q.previousTrial ||
