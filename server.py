@@ -36,6 +36,8 @@ PURGE_Y = 1.5
 PURGE_Z = 0.3
 PURGE_E = 15.0
 TRIAL_TIMEOUT_S = 900
+TARGET_TIMEOUT_S = 12
+CONTROL_ERROR = "HMS 0500-0500-0001-0007 · MQTT command verification failed. Check LAN Only and Developer Mode on the printer."
 HEAT_GRACE_S = float(os.environ.get("BAMBU_HEAT_GRACE_S", "5"))
 HEAT_KEEPALIVE_S = float(os.environ.get("BAMBU_HEAT_KEEPALIVE_S", "60"))
 LIMITS = {"x": (0.0, 180.0), "y": (0.0, 180.0), "z": (0.1, 150.0)}
@@ -139,15 +141,13 @@ def real_client(printer):
             except OSError:
                 pass
         client.subscribe(f"device/{SERIAL}/report")
-        printer.publish({"pushing": {"command": "pushall", "version": 1, "push_target": 1}})
+        printer.request_status()
 
     def on_disconnect(client, userdata, flags, rc, props=None):
         printer.bump()
 
     c.on_connect = on_connect
     c.on_disconnect = on_disconnect
-    c.connect_async(IP, 8883, keepalive=30)
-    c.loop_start()
     return c
 
 
@@ -159,6 +159,8 @@ class Printer:
         self.seq = 0
         self.filament = next(iter(FILAMENTS))
         self.trial = "idle"
+        self.progress = ""
+        self.trial_error = ""
         self.trial_id = 0
         self.pos = None
         self.retracted = START_RETRACT
@@ -174,6 +176,16 @@ class Printer:
         else:
             self.client = real_client(self)
         self.client.on_message = self.on_message
+        if not MOCK:
+            self.client.connect_async(IP, 8883, keepalive=30)
+            self.client.loop_start()
+
+    def request_status(self):
+        self.publish({"pushing": {"command": "pushall", "version": 1, "push_target": 1}})
+
+    def control_blocked(self):
+        return any(isinstance(h, dict) and h.get("attr") == 0x05000500 and h.get("code") == 0x00010007
+                   for h in self.state.get("hms") or [])
 
     def bump(self):
         with self.cond:
@@ -189,10 +201,15 @@ class Printer:
         if isinstance(p, dict):
             with self.cond:
                 self.state.update(p)
+                if self.control_blocked() and self.trial in ("heating", "ready", "reheating"):
+                    self.trial_error = CONTROL_ERROR
                 if self.trial == "stopping":
                     self.shutdown_reports.update({"nozzle_target_temper", "bed_target_temper"}.intersection(p))
                     if len(self.shutdown_reports) == 2 and self.targets_off():
                         self.trial = "idle"
+                        self.progress = ""
+                if self.trial == "idle" and self.trial_error == CONTROL_ERROR and not self.control_blocked():
+                    self.trial_error = ""
                 self.version += 1
                 self.cond.notify_all()
 
@@ -222,6 +239,9 @@ class Printer:
                 "bed_target": s.get("bed_target_temper"),
                 "state": s.get("gcode_state"),
                 "trial": self.trial,
+                "progress": self.progress,
+                "control_blocked": self.control_blocked(),
+                "trial_error": CONTROL_ERROR if self.control_blocked() else self.trial_error,
                 "heaters_active": self.heaters_active(),
                 "busy": self.busy_printing(),
                 "filament_id": self.filament,
@@ -259,33 +279,50 @@ class Printer:
         f = self.profile()
         n = self.state.get("nozzle_target_temper")
         b = self.state.get("bed_target_temper")
-        return (n is None or n >= f["nozzle"] - 1) and (b is None or b >= f["bed"] - 1)
+        return n == f["nozzle"] and b == f["bed"]
 
-    def set_trial(self, value):
+    def set_trial(self, value, progress=""):
         self.trial = value
+        self.progress = progress
         self.version += 1
         self.cond.notify_all()
 
     def run_trial(self, tid):
         f = self.profile()
         heat = f"M104 S{f['nozzle']}\nM140 S{f['bed']}"
-        deadline = time.time() + TRIAL_TIMEOUT_S
-        phase = "bed"
+        started = time.monotonic()
+        deadline = started + TRIAL_TIMEOUT_S
+        phase = "confirm"
+        requested = False
         last_heat = 0.0
         with self.cond:
             while self.trial_id == tid and self.trial in ("heating", "ready", "reheating"):
-                now = time.time()
+                now = time.monotonic()
+                if phase == "confirm" and now - started >= TARGET_TIMEOUT_S and not self.trial_error:
+                    self.trial_error = "Heater targets unconfirmed. Check the printer display and LAN controls."
+                if self.trial in ("heating", "reheating") and now > deadline and not self.trial_error:
+                    self.trial_error = "Heating timed out. Check the printer display."
                 if self.busy_printing() or not self.client.is_connected():
                     self.cond.wait(0.5)
                     continue
-                if self.trial in ("heating", "reheating") and now > deadline:
+                if self.trial_error:
                     self.end_trial()
                     return
-                if phase == "bed" and self.bed_ready():
+                if phase == "confirm":
+                    if self.state.get("bed_target_temper") == f["bed"] and self.state.get("nozzle_target_temper") == 170:
+                        self.prepare_trial()
+                        phase = "bed"
+                        self.set_trial("heating", "Homing and wiping · waiting for bed temperature")
+                        continue
+                    if not requested and now - started >= 2:
+                        self.request_status()
+                        requested = True
+                elif phase == "bed" and self.bed_ready():
                     self.gcode(f"M104 S{f['nozzle']}")
                     last_heat = now
                     phase = "nozzle"
-                elif phase == "nozzle" and self.temps_ready():
+                    self.set_trial("heating", "Waiting for nozzle temperature")
+                elif phase == "nozzle" and self.temps_ready() and self.targets_held():
                     self.gcode(PURGE)
                     self.pos = list(PARK)
                     phase = "held"
@@ -296,7 +333,7 @@ class Printer:
                     deadline = now + TRIAL_TIMEOUT_S
                     phase = "reheat"
                     self.set_trial("reheating")
-                elif phase == "reheat" and now - last_heat > HEAT_GRACE_S and self.temps_ready():
+                elif phase == "reheat" and now - last_heat > HEAT_GRACE_S and self.temps_ready() and self.targets_held():
                     phase = "held"
                     self.set_trial("ready")
                 elif phase in ("held", "reheat") and now - last_heat > HEAT_KEEPALIVE_S:
@@ -367,21 +404,28 @@ class Printer:
             return
         if self.trial == "stopping" or self.heaters_active():
             raise ValueError("end trial and wait for heaters to switch off")
+        if self.control_blocked():
+            raise ValueError(CONTROL_ERROR)
         f = self.profile()
+        self.trial_error = ""
+        self.pos = None
         self.trial_id += 1
         self.retracted = START_RETRACT
         self.wipe_point = None
         self.layers = []
         self.fan = 0
-        self.gcode(f"M140 S{f['bed']}\nM104 S170\nM106 P1 S0\nG28")
+        self.gcode(f"M140 S{f['bed']}\nM104 S170\nM106 P1 S0")
+        self.set_trial("heating", "Waiting for printer to confirm heater targets")
+        threading.Thread(target=self.run_trial, args=(self.trial_id,), daemon=True).start()
+
+    def prepare_trial(self):
+        self.gcode("G28")
         self.gcode(WIPE)
         self.gcode(
             f"M104 S140\nG28\nG29.2 S1\nG90\nM83\nG1 Z5 F{Z_F}\n"
             f"G1 X{PURGE_X[0]:g} Y{PURGE_Y:g} F{TRAVEL_F}\nG1 Z{PURGE_Z:g} F{Z_F}"
         )
         self.pos = [PURGE_X[0], PURGE_Y, PURGE_Z]
-        self.trial = "heating"
-        threading.Thread(target=self.run_trial, args=(self.trial_id,), daemon=True).start()
 
     def end_trial(self):
         with self.cond:
@@ -391,10 +435,11 @@ class Printer:
                 raise ValueError("printer busy or offline")
             if self.trial == "stopping":
                 self.gcode("M104 S0\nM140 S0\nM106 P1 S0")
+                self.request_status()
                 return
             self.trial_id += 1
             lines = ["M104 S0", "M140 S0", "M106 P1 S0"]
-            if self.trial in ("ready", "reheating") and self.pos:
+            if self.trial in ("ready", "reheating") and self.pos and not self.trial_error:
                 x, y, z = self.pos
                 lines.append("G90")
                 clean = self.trial == "ready" and self.hot_enough()
@@ -421,7 +466,8 @@ class Printer:
             self.gcode("\n".join(lines))
             self.fan = 0
             self.shutdown_reports.clear()
-            self.set_trial("stopping")
+            self.set_trial("stopping", "Waiting for both heater targets to read zero")
+            self.request_status()
             threading.Thread(target=self.verify_shutdown, args=(self.trial_id,), daemon=True).start()
 
     def verify_shutdown(self, tid):
@@ -432,7 +478,7 @@ class Printer:
                 if self.client.is_connected() and not self.busy_printing():
                     if self.heaters_active():
                         self.gcode("M104 S0\nM140 S0\nM106 P1 S0")
-                    self.publish({"pushing": {"command": "pushall", "version": 1, "push_target": 1}})
+                    self.request_status()
 
     def action(self, name, args):
         with self.alock, self.cond:
@@ -471,6 +517,8 @@ class Printer:
             self.filament = args["id"]
         elif name not in ("move", "draw", "extrude"):
             raise ValueError("unknown action")
+        elif self.trial_error and self.trial != "idle":
+            raise ValueError(self.trial_error)
         elif self.trial != "ready":
             raise ValueError("start trial first" if self.trial == "idle" else f"trial {self.trial}")
         elif name == "extrude":

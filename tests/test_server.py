@@ -36,6 +36,8 @@ def port():
 @pytest.fixture(autouse=True)
 def reset():
     p = server.printer
+    p.trial_error = ""
+    p.state["hms"] = []
     p.pos = None
     p.client.sent.clear()
     p.client.inject({"nozzle_temper": 25.0, "bed_temper": 25.0, "gcode_state": "IDLE",
@@ -53,7 +55,7 @@ def post(conn, name, body=None):
 
 
 def sent_params():
-    return [json.loads(p)["print"].get("param") for _, _, p in server.printer.client.sent]
+    return [json.loads(p)["print"].get("param") for _, _, p in server.printer.client.sent if "print" in json.loads(p)]
 
 
 def pct(xs, q):
@@ -69,9 +71,10 @@ def report(name, xs):
 
 def make_ready(c):
     assert post(c, "start_trial")[0] == 200
-    server.printer.client.inject({"bed_temper": 75.0, "nozzle_target_temper": 240, "bed_target_temper": 75})
-    time.sleep(0.02)
-    server.printer.client.inject({"nozzle_temper": 240.0})
+    server.printer.client.inject({"bed_temper": 75.0, "nozzle_target_temper": 170, "bed_target_temper": 75})
+    with server.printer.cond:
+        assert server.printer.cond.wait_for(lambda: "M104 S240\n" in sent_params(), 1)
+    server.printer.client.inject({"nozzle_temper": 240.0, "nozzle_target_temper": 240})
     for _ in range(100):
         if server.printer.trial == "ready":
             break
@@ -132,35 +135,41 @@ def test_controls_locked_until_trial_ready(port):
 def test_start_trial_wipes_heats_bed_then_nozzle_purges_then_unlocks(port):
     c = http.client.HTTPConnection("127.0.0.1", port)
     assert post(c, "start_trial")[0] == 200
+    assert sent_params() == ["M140 S75\nM104 S170\nM106 P1 S0\n"]
+    server.printer.client.inject({"bed_target_temper": 75})
+    assert server.printer.pos is None
+    server.printer.client.inject({"nozzle_target_temper": 170})
+    with server.printer.cond:
+        assert server.printer.cond.wait_for(lambda: server.printer.pos is not None, 1)
     params = sent_params()
-    assert params[0] == "M140 S75\nM104 S170\nM106 P1 S0\nG28\n"
-    assert params[1] == server.WIPE + "\n"
-    assert params[2] == "M104 S140\nG28\nG29.2 S1\nG90\nM83\nG1 Z5 F3000\nG1 X18 Y1.5 F30000\nG1 Z0.3 F3000\n"
+    assert params[1] == "G28\n"
+    assert params[2] == server.WIPE + "\n"
+    assert params[3] == "M104 S140\nG28\nG29.2 S1\nG90\nM83\nG1 Z5 F3000\nG1 X18 Y1.5 F30000\nG1 Z0.3 F3000\n"
     assert not any(" E" in l and "E-" not in l for p in params for l in p.splitlines())
     assert server.printer.trial == "heating"
     assert post(c, "move", {"dx": 1}) == (400, {"ok": False, "error": "trial heating"})
     server.printer.client.inject({"bed_temper": 70.0})
     time.sleep(0.05)
-    assert len(server.printer.client.sent) == 3
+    assert len(server.printer.client.sent) == 4
     server.printer.client.inject({"bed_temper": 74.0})
     time.sleep(0.05)
-    assert sent_params()[3] == "M104 S240\n"
+    assert sent_params()[4] == "M104 S240\n"
     server.printer.client.inject({"nozzle_temper": 234.0})
     time.sleep(0.05)
-    assert server.printer.trial == "heating" and len(server.printer.client.sent) == 4
+    assert server.printer.trial == "heating" and len(server.printer.client.sent) == 5
     t0 = time.perf_counter()
     server.printer.client.inject({"nozzle_temper": 236.0, "nozzle_target_temper": 240, "bed_target_temper": 75})
     while server.printer.trial != "ready":
         time.sleep(0.0005)
     print(f"\nheated -> unlocked: {(time.perf_counter() - t0) * 1000:.3f}ms")
     assert time.perf_counter() - t0 < 0.05
-    assert sent_params()[4] == server.PURGE + "\n"
+    assert sent_params()[5] == server.PURGE + "\n"
     assert server.printer.pos == [90.0, 90.0, 10.0]
     purge = server.PURGE.splitlines()
     assert purge[3:5] == ["G1 Y5.5 Z0 F20000", "G1 E-0.8 F1800"]
     assert [l for l in purge if " E" in l] == ["G1 X78 E15 F600", "G1 E-0.8 F1800"]
     assert post(c, "start_trial")[0] == 200
-    assert len(server.printer.client.sent) == 5
+    assert len(server.printer.client.sent) == 6
 
 
 def test_heater_drop_locks_reheats_and_unlocks(port):
@@ -663,3 +672,39 @@ def test_cold_draw_does_not_change_layer_or_position(port):
     assert server.printer.status()["pos"] == [90, 90, 10]
     assert server.printer.status()["layer"] == 0
     c.close()
+
+
+def test_verification_failure_stops_before_motion(port):
+    p = server.printer
+    c = http.client.HTTPConnection("127.0.0.1", port)
+    assert post(c, "start_trial")[0] == 200
+    p.client.inject({"hms": [{"attr": 83887360, "code": 65543}]})
+    with p.cond:
+        assert p.cond.wait_for(lambda: p.trial == "stopping", 1)
+    assert "0500-0500-0001-0007" in p.status()["trial_error"]
+    assert p.status()["control_blocked"]
+    assert p.pos is None
+    assert sent_params() == ["M140 S75\nM104 S170\nM106 P1 S0\n", "M104 S0\nM140 S0\nM106 P1 S0\n"]
+    assert json.loads(p.client.sent[-1][2])["pushing"]["command"] == "pushall"
+    p.client.inject({"bed_target_temper": 0, "nozzle_target_temper": 0})
+    assert p.trial == "idle"
+    assert post(c, "start_trial")[0] == 400
+    p.client.inject({"hms": []})
+    assert post(c, "start_trial")[0] == 200
+    assert not p.status()["trial_error"]
+
+
+def test_missing_target_confirmation_cancels_warmup(monkeypatch):
+    monkeypatch.setattr(server, "TARGET_TIMEOUT_S", 0.05)
+    p = server.printer
+    p.action("start_trial", {})
+    p.client.inject({"bed_temper": 75, "nozzle_temper": 240, "bed_target_temper": 75})
+    with p.cond:
+        assert p.cond.wait_for(lambda: p.trial == "stopping", 1)
+    assert "unconfirmed" in p.status()["trial_error"]
+    assert p.pos is None
+    assert sent_params()[-1].startswith("M104 S0")
+    p.client.inject({"bed_target_temper": 0})
+    assert p.trial == "stopping"
+    p.client.inject({"nozzle_target_temper": 0})
+    assert p.trial == "idle"
