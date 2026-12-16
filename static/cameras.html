@@ -17,11 +17,19 @@ body:has(#cams.expanded){overflow:hidden}
 @media(max-height:calc(112.5vw + 84px)) and (max-width:calc(88.89vh + 80px)){
   #cams.expanded .feed:first-of-type .overview{right:48px}
 }
+.age{position:absolute;top:6px;left:6px;font:11px system-ui;background:#111c;color:white;border-radius:4px;padding:3px 6px;pointer-events:none}
+.age.stale{background:#972922}
+#cams:not(.expanded) :is(img,video){cursor:zoom-in}
+#cams.expanded .feed{width:min(100%,calc((100dvh - 70px) * 8 / 9))}
+#cams.expanded{padding-top:48px}
+#cams.expanded::before{content:"Click to zoom 2× / 4× · Drag to pan · Esc to close";position:absolute;top:14px;left:10px;font:12px system-ui;color:white}
+#switch-camera{position:absolute;right:5px;bottom:5px;font-size:11px;background:#111c;color:white;border:0}
+.expanded #switch-camera{display:none}
 </style>
 <div id="cams" aria-label="Cameras">
   <button class="viewer-control" id="close-cameras" aria-label="Close cameras">×</button>
   <div class="feed"><img id="printer" alt="printer camera" draggable="false"></div>
-  <div class="feed" id="external"><video id="phone" data-camera-name="__CAMERA_NAME__" autoplay playsinline muted></video><button id="retry">connecting camera…</button></div>
+  <div class="feed" id="external"><video id="phone" data-camera-name="__CAMERA_NAME__" autoplay playsinline muted></video><button id="switch-camera">Switch camera</button><button id="retry">connecting camera…</button></div>
 </div>
 <template id="zoom-control">
   <button class="viewer-control zoom">
@@ -40,8 +48,8 @@ open.hidden = false;
 
 function showViewer(active) {
   cams.classList.toggle('expanded', active);
-  for (const element of document.querySelectorAll('body > p, #controls, #activity, #recording')) element.inert = active;
-  if (!active) cams.dispatchEvent(new Event('resetzoom'));
+  for (const element of document.querySelectorAll('#trials, #controls, #recording')) element.inert = active;
+
   (active ? close : open).focus({preventScroll: true});
 }
 open.onclick = () => showViewer(true);
@@ -53,6 +61,25 @@ document.addEventListener('keydown', e => {
 for (const feed of cams.querySelectorAll('.feed')) {
   const media = feed.querySelector('img,video');
   const name = media.id === 'printer' ? 'printer' : 'external';
+  const age = document.createElement('span');
+  age.className = 'age';
+  feed.append(age);
+  media.addEventListener('click', () => {
+    if (!cams.classList.contains('expanded')) showViewer(true);
+  });
+  if (media.requestVideoFrameCallback) {
+    function tick(now) {
+      media.frameAt = now;
+      media.requestVideoFrameCallback(tick);
+    }
+    media.requestVideoFrameCallback(tick);
+  }
+  setInterval(() => {
+    const ms = Math.max(0, Math.round(performance.now() - media.frameAt));
+    age.textContent = (media.id === 'printer' ? 'Printer' : 'Phone') + ' · ' +
+      (Number.isFinite(ms) ? ms + ' ms' : 'Waiting');
+    age.classList.toggle('stale', ms > 2000);
+  }, 250);
   const zoom = $('zoom-control').content.firstElementChild.cloneNode(true);
   const overview = document.createElement('canvas');
   overview.width = 320;
@@ -105,11 +132,7 @@ for (const feed of cams.querySelectorAll('.feed')) {
     update(0.5 - (u - x) * 2, 0.5 - (v - y) * 2);
   }
   zoom.onclick = () => magnify(0.5, 0.5);
-  cams.addEventListener('resetzoom', () => {
-    drag = null;
-    scale = 1;
-    update(0, 0);
-  });
+
   update(0, 0);
 
   media.onpointerdown = e => {
@@ -146,6 +169,7 @@ for (const feed of cams.querySelectorAll('.feed')) {
         fid = +r.headers.get('X-Frame');
         const url = URL.createObjectURL(await r.blob());
         const old = $('printer').src;
+        $('printer').frameAt = performance.now() - Number(r.headers.get('X-Age'));
         $('printer').src = url;
         if (old.startsWith('blob:')) URL.revokeObjectURL(old);
       }

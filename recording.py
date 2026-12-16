@@ -70,13 +70,15 @@ class Recording:
         fmt = "%Y-%m-%d %H-%M-%S"
         times = f"{self.start:{fmt}} to {end:{fmt}}"
         self.destination.mkdir(parents=True, exist_ok=True)
+        files = {}
         for name, source in (("Bambu", self.bambu), ("iPhone", self.phone)):
-            target = self.destination / f"{name} {times}{source.suffix}"
+            target = self.destination / f"llm-benchy {name} {times}{source.suffix}"
             if target.exists():
-                target = self.destination / f"{name} {times} {self.token[:6]}{source.suffix}"
+                target = self.destination / f"llm-benchy {name} {times} {self.token[:6]}{source.suffix}"
             shutil.move(source, target)
+            files[name] = target
         self.folder.rmdir()
-        return {"range": times}
+        return files
 
 
 class Recorder:
@@ -84,6 +86,7 @@ class Recorder:
         self.destination = destination
         self.root = root
         self.lock = threading.Lock()
+        self.saved = {}
         self.active = None
 
     def status(self):
@@ -118,7 +121,10 @@ class Recorder:
                 raise ValueError("Recording session expired")
             if action == "stop":
                 try:
-                    return session.finish(datetime.now())
+                    files = session.finish(datetime.now())
+                    self.saved = {secrets.token_hex(16): path for path in files.values()}
+                    return {"files": [{"camera": name, "name": path.name, "url": "/saved/" + key}
+                                      for name, (key, path) in zip(files, self.saved.items())]}
                 finally:
                     self.active = None
             if action != "chunk" or not data or not session.worker.is_alive() or session.failed:

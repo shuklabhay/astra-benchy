@@ -66,6 +66,7 @@ const button = $('record');
 
 function setRecording(active, pending = false) {
   button.disabled = pending;
+  if ($('switch-camera')) $('switch-camera').disabled = active || pending;
   button.title = active ? 'Stop recording' : 'Start recording both cameras';
   button.setAttribute('aria-label', button.title);
   button.setAttribute('aria-pressed', String(active));
@@ -92,7 +93,7 @@ function syncRecording(state) {
     label.textContent = shared.stopping ? 'Stopping recording…' : 'Recording in another tab';
     setRecording(true, shared.stopping);
   } else if (previous) {
-    label.textContent = '';
+    if (!label.querySelector('a')) label.textContent = '';
     setRecording(false);
   }
 }
@@ -102,7 +103,7 @@ if (lastStatus) syncRecording(lastStatus.recording);
 
 if (visible) {
   retry.onclick = () => connectCamera();
-  phone.onclick = () => {
+  $('switch-camera').onclick = () => {
     if (!phone.closest(".expanded") && !button.disabled && !recorder) connectCamera(true);
   };
   media?.addEventListener('devicechange', () => {
@@ -164,12 +165,20 @@ async function startRecording() {
     video.onstop = async () => {
       watching.abort();
       setRecording(true, true);
-      label.textContent = 'Saving to Downloads/llm-benchy…';
+      label.textContent = 'Saving to Downloads…';
       try {
         await uploads;
-        await request('stop', '', token);
+        const result = await request('stop', '', token);
         if (failure) throw failure;
-        label.textContent = '';
+        label.textContent = 'Saved ✓ Downloads';
+        for (const file of result.files) {
+          const link = document.createElement('a');
+          link.href = file.url;
+          link.title = file.name;
+          link.target = '_blank';
+          link.textContent = file.camera;
+          label.append(link);
+        }
       } catch (err) {
         label.textContent = err.message;
       } finally {
@@ -179,7 +188,13 @@ async function startRecording() {
     video.start(1000);
     recorder = video;
     starting = false;
+    const started = performance.now();
     label.textContent = 'Recording';
+    const timer = setInterval(() => {
+      const seconds = Math.floor((performance.now() - started) / 1000);
+      label.textContent = 'Recording · ' + Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+    }, 1000);
+    video.addEventListener('stop', () => clearInterval(timer), {once:true});
     setRecording(true);
     syncRecording(shared);
   } catch (err) {

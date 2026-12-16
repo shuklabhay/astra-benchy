@@ -5,6 +5,7 @@ import math
 import os
 import re
 import secrets
+import shutil
 import socket
 import ssl
 import struct
@@ -15,6 +16,7 @@ from pathlib import Path
 
 from camera_filter import preview
 from recording import Recorder
+from motion import MotionQueue
 
 ROOT = Path(__file__).parent
 HOST = "127.0.0.1"
@@ -145,7 +147,10 @@ def real_client(printer):
         printer.request_status()
 
     def on_disconnect(client, userdata, flags, rc, props=None):
-        printer.bump()
+        with printer.cond:
+            if printer.queue.running:
+                printer.queue.abort("Disconnected · verify printer")
+            printer.bump()
 
     c.on_connect = on_connect
     c.on_disconnect = on_disconnect
@@ -170,6 +175,7 @@ class Printer:
         self.layers = []
         self.fan = 0
         self.alock = threading.Lock()
+        self.queue = MotionQueue(self, PARK)
         self.shutdown_reports = set()
         if MOCK:
             self.client = MockClient()
@@ -202,6 +208,14 @@ class Printer:
         p = data.get("print")
         if isinstance(p, dict):
             with self.cond:
+                current = self.queue.current
+                if current and current["seq"] and p.get("command") == "gcode_line" and str(p.get("sequence_id")) == str(current["seq"]):
+                    result = str(p.get("result", "")).lower()
+                    if result == "success":
+                        current["acknowledged"] = True
+                    elif result in ("fail", "failed", "error"):
+                        self.trial_error = "Printer rejected movement · verify position"
+                        self.queue.abort(self.trial_error)
                 self.state.update(p)
                 if self.control_blocked() and self.trial in ("heating", "ready", "reheating"):
                     self.trial_error = CONTROL_ERROR
@@ -220,10 +234,16 @@ class Printer:
         for v in payload.values():
             if isinstance(v, dict):
                 v["sequence_id"] = str(self.seq)
-        self.client.publish(f"device/{SERIAL}/request", json.dumps(payload, separators=(",", ":")))
+        return self.client.publish(f"device/{SERIAL}/request", json.dumps(payload, separators=(",", ":")))
+
+    def motion_command(self, text):
+        info = self.gcode(text)
+        if info is not None and info.rc:
+            self.trial_error = "Dispatch failed · verify printer"
+            raise ValueError(self.trial_error)
 
     def gcode(self, text):
-        self.publish({"print": {"command": "gcode_line", "param": text + "\n"}})
+        return self.publish({"print": {"command": "gcode_line", "param": text + "\n"}})
 
     def profile(self):
         return FILAMENTS[self.filament]
@@ -249,6 +269,7 @@ class Printer:
                 "busy": self.busy_printing(),
                 "filament_id": self.filament,
                 "recording": recorder.status(),
+                "queue": self.queue.status(),
                 "pos": [round(v, 2) for v in self.pos] if self.pos else None,
                 "layer": len([z for z in self.layers if self.pos and z <= self.pos[2] + 1e-6]),
                 "fan": self.fan,
@@ -372,7 +393,7 @@ class Printer:
         coords = f"X{t[0]:.3f} Y{t[1]:.3f} Z{t[2]:.3f}"
         if not draw or xy < 1e-4:
             feed = Z_F if xy < 1e-4 else TRAVEL_F
-            self.gcode(f"G90\nG1 {coords} F{feed}")
+            self.motion_command(f"G90\nG1 {coords} F{feed}")
             self.wipe_point = None
             self.pos = t
             return math.hypot(xy, dz) * 60 / feed
@@ -395,7 +416,7 @@ class Printer:
             self.fan = fan
             lines.append(f"M106 P1 S{round(255 * fan / 100)}")
         lines.append(f"G1 {coords} E{e:.5f} F{v * 60:.0f}")
-        self.gcode("\n".join(lines))
+        self.motion_command("\n".join(lines))
         self.wipe_point = None
         if abs(t[2] - self.pos[2]) < 1e-6:
             fraction = min(1.0, END_WIPE_MM / xy)
@@ -414,6 +435,7 @@ class Printer:
         self.trial_error = ""
         self.pos = None
         self.trial_id += 1
+        self.queue.reset()
         self.trial_token = secrets.token_hex(16)
         self.retracted = START_RETRACT
         self.wipe_point = None
@@ -443,6 +465,7 @@ class Printer:
                 self.request_status()
                 return
             self.trial_id += 1
+            self.queue.reset()
             self.trial_token = None
             lines = ["M104 S0", "M140 S0", "M106 P1 S0"]
             if self.trial in ("ready", "reheating") and self.pos and not self.trial_error:
@@ -494,6 +517,10 @@ class Printer:
                 raise ValueError("printer busy")
             if "trial_token" in args and args["trial_token"] != self.trial_token:
                 raise ValueError("trial changed")
+            if name in ("batch", "pause", "edit", "clear", "inspect", "return"):
+                result = self.queue.control(name, args)
+                self.bump()
+                return result
             duration = self.dispatch(name, args)
             self.bump()
             return duration
@@ -510,7 +537,7 @@ class Printer:
         if not self.hot_enough():
             raise ValueError("nozzle cold")
         feed = FAST_E_F if de < 0 or de <= FAST_E_MAX else EXTRUDE_FEED
-        self.gcode(f"M83\nG1 E{de:g} F{feed}")
+        self.motion_command(f"M83\nG1 E{de:g} F{feed}")
         self.retracted = max(0.0, round(self.retracted - de, 5))
         return abs(de) * 60 / feed
 
@@ -525,13 +552,11 @@ class Printer:
             if args.get("id") not in FILAMENTS:
                 raise ValueError("unknown filament")
             self.filament = args["id"]
-        elif name not in ("move", "draw", "extrude"):
-            raise ValueError("unknown action")
-        elif self.trial_error and self.trial != "idle":
-            raise ValueError(self.trial_error)
-        elif self.trial != "ready":
-            raise ValueError("start trial first" if self.trial == "idle" else f"trial {self.trial}")
-        elif name == "extrude":
+        else:
+            raise ValueError("Use a movement batch")
+
+    def dispatch_motion(self, name, args):
+        if name == "extrude":
             return self.extrude(args)
         else:
             return self.move(args, name == "draw")
@@ -624,7 +649,7 @@ if __name__ == "__main__" and not MOCK:
 printer = Printer()
 SHOW_CAMERA_FEED = ENV.get("BAMBU_SHOW_CAMERA_FEED", "true").lower() in ("true", "1")
 camera = Camera() if SHOW_CAMERA_FEED else None
-recorder = Recorder(ROOT / "tmp_llm-benchy" / "recordings", Path.home() / "Downloads" / "llm-benchy")
+recorder = Recorder(ROOT / "tmp_llm-benchy" / "recordings", Path.home() / "Downloads")
 
 
 def render_index(camera_name, show_camera=SHOW_CAMERA_FEED):
@@ -679,6 +704,18 @@ class Handler(BaseHTTPRequestHandler):
             self.send_body(200, "text/html; charset=utf-8", INDEX)
         elif self.path == "/recorder.js":
             self.send_body(200, "text/javascript", RECORDER_JS)
+        elif self.path.startswith("/saved/") and self.path[7:] in recorder.saved:
+            path = recorder.saved.get(self.path[7:])
+            if not path or not path.is_file():
+                self.send_json(404, {"error": "Recording moved"})
+                return
+            with path.open("rb") as video:
+                self.send_response(200)
+                self.send_header("Content-Type", "video/" + path.suffix[1:])
+                self.send_header("Content-Length", str(os.fstat(video.fileno()).st_size))
+                self.send_header("Content-Disposition", f'inline; filename="{path.name}"')
+                self.end_headers()
+                shutil.copyfileobj(video, self.wfile)
         elif self.path == "/status":
             self.send_json(200, printer.status())
         elif self.path == "/filaments":
@@ -719,6 +756,7 @@ class Handler(BaseHTTPRequestHandler):
         with camera.cond:
             camera.cond.wait_for(lambda: camera.fid != after and camera.frame is not None, timeout=5)
             frame, fid = camera.frame, camera.fid
+            captured = camera.pushed_at
         if frame is None or fid == after:
             self.send_response(204)
             self.send_header("Content-Length", "0")
@@ -730,6 +768,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "image/jpeg")
         self.send_header("Content-Length", str(len(frame)))
         self.send_header("X-Frame", str(fid))
+        self.send_header("X-Age", str(round((time.perf_counter()-captured)*1000)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(frame)
@@ -780,8 +819,8 @@ class Handler(BaseHTTPRequestHandler):
             args = json.loads(raw) if raw else {}
             if not isinstance(args, dict):
                 raise ValueError("bad body")
-            duration = printer.action(self.path[8:], args)
-            self.send_json(200, {"ok": True, "seconds": duration or 0})
+            result = printer.action(self.path[8:], args)
+            self.send_json(200, {"ok": True, **(result or {}), "snapshot": printer.status()})
         except ValueError as e:
             self.send_json(400, {"ok": False, "error": str(e)})
 

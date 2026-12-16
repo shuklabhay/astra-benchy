@@ -1,6 +1,6 @@
 # llm-benchy
 
-Hand-steered printing on a Bambu Lab A1 mini over the LAN MQTT protocol, with a local control page (buttons + live camera) and a CLI.
+Hand-steered printing on a Bambu Lab A1 mini over the LAN MQTT protocol, with a local control page and two live cameras.
 
 ## Printer setup
 
@@ -27,11 +27,13 @@ Optionally set `BAMBU_CAMERA_NAME` in `.env` to the full external camera label w
 
 ## Shared controls
 
-You can draft movements at any time and queue them during an active trial. Up to 16 actions can wait in this tab during warmup, reheating or another move. Queue the indicated positive extrusion before the first Draw. The Movements panel shows the last 150 entries alongside upcoming actions, with the latest history and next move at the top. Sent means the controller accepted the request. The page estimates motion time from distance and feed rate, so check the camera for physical completion.
+Write one relative movement per line in millimeters. Use only `move X Y Z`, `draw X Y Z` and `extrude E`. Queue the indicated positive extrusion before the first draw. The editor follows typing and pastes at the end. Press Queue batch or ⌘/Ctrl + Enter to submit the next section. Longer drafts stay editable. Each submission takes up to 64 movements within the remaining 20 seconds of estimated motion, with two batches maximum including the active batch. The server checks the planned positions and extrusion state before accepting a section and checks again during dispatch.
 
-In Batch, type or paste one relative movement per line. Separate values with spaces or tabs. Use `move X Y Z`, `draw X Y Z` or `extrude E` in millimeters. Queue batch checks every line and available space before adding any movements. The controller still checks each movement as it runs. Edit queue pulls all unsent movements into an empty editor. Delete or change lines and select Queue batch to resume. A movement already sent can still finish.
+Repeat once submits the latest manual batch again if it fits in full. Load last or Load history brings a batch into an empty editor for revision. Edit pending pulls back the unsent part of the newest pending batch. There are no automatic repeats or geometry previews.
 
-Clear queue drops unsent actions. End bypasses the queue. A rejected request, lost connection, trial change or page reload discards waiting actions. Use one control tab because other tabs share the printer but have separate queues and logs.
+Pause queue stops new dispatches. Clear pending drops unsent lines. Neither can undo a dispatched movement. End trial bypasses the queue. The server shares the queue, pause state and last 20 batches across tabs. A reload loses local drafts but does not stop queued motion. A printer disconnect or trial change clears pending moves. Check history before retrying a request with an uncertain outcome.
+
+Commanded is the last requested position. Estimated interpolates the current move using distance and feed rate. Queue end includes unsent moves. A matching successful printer response can acknowledge receipt. Elapsed time cannot confirm physical completion. Watch the cameras and check frame age. Inspect lifts above the highest commanded layer and moves aside with the queue empty. Return restores XY before lowering Z. Manage retraction manually. Click a feed or View cameras, click to zoom to 2× or 4× and drag to pan. Escape closes the viewer and preserves zoom. Zoom affects the display only.
 
 Start waits up to 12 seconds for the printer to confirm both initial heater targets before sending any motion. Warming to those temperatures takes longer. If confirmation fails the controller requests shutdown. End requests a fresh status report immediately and waits for both targets to read zero.
 
@@ -49,7 +51,7 @@ Click the red dot at the bottom right of the printer page to record both cameras
 
 Recordings require FFmpeg with libx264 on the server PATH and browser permission for the external camera. With previews hidden, the button activates both cameras for recording only. Neither preview appears and the image endpoints stay disabled.
 
-The server saves two silent videos in `~/Downloads/llm-benchy`, named for the camera and local start and stop times, such as `Bambu 2026-12-15 19-32-01 to 2026-12-15 19-32-04.mp4`. The Bambu preview and recording share lens and color correction tuned to this A1 mini. The preview falls back to raw frames if FFmpeg is unavailable. The raw frame and MJPEG endpoints and the external camera remain unmodified. The external camera uses MP4 or WebM depending on the browser. Interrupted files may remain in `tmp_llm-benchy/recordings/`.
+The server saves two silent videos directly in `~/Downloads`, named for the camera and local start and stop times, such as `llm-benchy Bambu 2026-12-15 19-32-01 to 2026-12-15 19-32-04.mp4`. The save confirmation links to both files until the next recording or controller restart. The Bambu preview and recording share lens and color correction tuned to this A1 mini. The preview falls back to raw frames if FFmpeg is unavailable. The raw frame and MJPEG endpoints and the external camera remain unmodified. The external camera uses MP4 or WebM depending on the browser. Interrupted files may remain in `tmp_llm-benchy/recordings/`.
 
 Offline, with no printer:
 

@@ -1,176 +1,155 @@
-const capacity = 16;
-const waiting = [];
-let sending = null;
-let pacing = null;
-let ending = false;
+const editor = $('lines');
+const xyz = values => values ? values.map(v => v.toFixed(2)).join(', ') + ' mm' : '—';
+let received = 0;
+let sending = false;
+let recent = [];
+let historyKey = '';
 
-function entry(name, args) {
-  const row = document.createElement('div');
-  const values = Object.entries(args).map(([k, v]) => k.slice(1) + ' ' + v);
-  row.textContent = name.replace('_', ' ') + (values.length ? '  ' + values.join('  ') + ' mm' : '');
-  return row;
+function draft() {
+  return editor.value.split('\n').map(line => line.trim()).filter(Boolean);
 }
 
-function log(row, state) {
-  const list = $('history');
-  row.textContent += ' · ' + state;
-  list.prepend(row);
-  if (list.childElementCount > 150) list.lastElementChild.remove();
-  list.scrollTop = 0;
-}
-
-function resetQueue() {
-  clearTimeout(pacing);
-  pacing = null;
-  clearQueue();
-}
-
-function clearQueue() {
-  for (const item of waiting.splice(0)) log(item.row, 'cancelled');
+function loadLines(lines) {
+  editor.value = lines.join('\n');
+  editor.focus({preventScroll: true});
+  editor.setSelectionRange(0, 0);
+  editor.scrollTop = 0;
   updateQueue();
 }
 
-function active(s) {
-  return s?.connected && s.trial_token && !s.busy && !s.trial_error &&
-    !ending && ['heating', 'reheating', 'ready'].includes(s.trial);
+function updateBudget(force = false) {
+  const q = lastStatus?.queue;
+  if (!q || (!force && !q.current)) return;
+  const elapsed = Math.min(q.remaining, (performance.now() - received) / 1000);
+  const seconds = Math.max(0, q.seconds - elapsed);
+  $('budget').max = q.limits[1];
+  $('budget').value = seconds;
+  $('count').textContent = q.pending.length + ' / ' + q.limits[2] + ' batches · ' +
+    seconds.toFixed(1) + ' / ' + q.limits[1] + ' s est.';
+  if (q.current && q.estimated && lastStatus.pos) {
+    const ratio = Math.max(0, q.remaining - elapsed) / q.current.duration;
+    $('estimate').textContent = xyz(lastStatus.pos.map((v,i) => v + ratio * (q.current.start[i] - v)));
+  }
+}
+
+function history(q) {
+  const batches = [...q.pending].reverse().concat(q.history);
+  const key = JSON.stringify(batches.map(b => [b.id,b.index,b.lines.length,b.state]));
+  if (key === historyKey) return;
+  historyKey = key;
+  recent = batches.filter(b => b.kind === 'Batch');
+  $('recent').replaceChildren(new Option('Load history…', ''), ...recent.map(b =>
+    new Option('#' + b.id + ' · ' + b.lines.length + ' lines · ' + b.state, b.id)));
+  $('history').replaceChildren(...batches.map(b => {
+    const row = document.createElement('div');
+    const title = document.createElement('strong');
+    title.textContent = b.kind + ' #' + b.id + ' · ' + b.state;
+    row.append(title);
+    b.lines.forEach((line, i) => {
+      const item = document.createElement('div');
+      const state = i < b.index ? 'sent' : q.pending.includes(b) ? 'queued' : 'unsent';
+      item.textContent = (i+1) + ' · ' + line + ' · ' + state;
+      row.append(item);
+    });
+    return row;
+  }));
 }
 
 function updateQueue() {
-  updateBatch();
-  $('clear').disabled = !waiting.length;
-  $('count').textContent = waiting.length + ' / ' + capacity + ' queued';
-  $('marker').textContent = sending ? 'sending' : pacing ? 'in motion (est.)' :
-    waiting.length ? 'waiting for printer' : 'now';
-}
-
-async function request(name, args) {
-  const response = await fetch('/action/' + name, {
-    method: 'POST', body: JSON.stringify(args), signal: AbortSignal.timeout(5000)
+  const s = lastStatus;
+  const q = s?.queue;
+  const active = s?.connected && s.trial_token && !s.busy && !s.trial_error && !sending;
+  const lines = draft();
+  const limit = q?.limits[0] || 64;
+  const bad = lines.slice(0,limit).findIndex(line => {
+    const [name,...args] = line.toLowerCase().split(/\s+/);
+    const feed = name === 'extrude';
+    return !['move','draw','extrude'].includes(name) || args.length !== (feed ? 1 : 3) ||
+      args.some(v => !/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(v) || Math.abs(Number(v)) > (feed ? 20 : 180));
   });
-  const result = await response.json();
-  if (!result.ok) throw new Error(result.error);
-  return result.seconds;
-}
-
-async function drain() {
-  if (sending || pacing || !waiting.length || !active(lastStatus) || lastStatus.trial !== 'ready') return;
-  const item = waiting.shift();
-  sending = item;
-  $('waiting').scrollTop = 0;
-  updateQueue();
-  try {
-    const seconds = await request(item.name, {...item.args, trial_token: item.token});
-    log(item.row, 'sent');
-    if (!active(lastStatus) || item.token !== lastStatus.trial_token) return;
-    pacing = setTimeout(() => {
-      pacing = null;
-      updateQueue();
-      drain();
-    }, Math.max(100, seconds * 1000));
-  } catch (error) {
-    log(item.row, 'unconfirmed');
-    $('err').textContent = error.message + ' · check the printer before continuing';
-    clearQueue();
-  } finally {
-    sending = null;
-    updateQueue();
-  }
-}
-
-function enqueue(name, args) {
-  if (!active(lastStatus) || waiting.length >= capacity) return;
-  if (!Object.values(args).every(Number.isFinite)) {
-    $('err').textContent = 'Enter a number for each distance.';
+  $('batch-info').textContent = bad >= 0 ? 'Check movement ' + (bad+1) :
+    lines.length + ' lines · up to ' + limit + ' per batch';
+  $('batch-info').classList.toggle('invalid',bad >= 0);
+  if (q) history(q);
+  const available = active && !q.inspecting && q.pending.length < q.limits[2];
+  const tail = q?.pending.at(-1);
+  $('submit-batch').disabled = !available || !lines.length || bad >= 0;
+  $('submit-batch').textContent = lines.length > limit ? 'Queue next ' + limit : 'Queue batch';
+  const latest = recent[0];
+  $('repeat').disabled = !available || !latest || latest.id <= q.previousTrial ||
+    ['Cancelled','Unconfirmed'].includes(latest.state);
+  $('repeat').title = recent.length ? 'Repeat batch #' + recent[0].id + ' once' : 'No previous batch';
+  $('load').disabled = $('recent').disabled = sending || !!lines.length || !recent.length;
+  $('edit').disabled = !active || lines.length || !tail || tail.kind !== 'Batch' || tail.index === tail.lines.length;
+  $('inspect').disabled = !active || q.pending.length || q.current || q.paused || s.trial !== 'ready';
+  $('inspect').textContent = q?.inspecting ? 'Return' : 'Inspect';
+  $('pause').disabled = !active;
+  $('pause').textContent = q?.paused ? 'Resume queue' : 'Pause queue';
+  $('clear').disabled = !active || !q.pending.some(b => b.index < b.lines.length);
+  if (!q) {
+    $('marker').textContent = 'Controller offline';
     return;
   }
-  $('err').textContent = '';
-  const row = entry(name, args);
-  waiting.push({name, args, row, token: lastStatus.trial_token});
-  $('waiting').append(row);
-  updateQueue();
-  drain();
+  const c = q.current;
+  const message = c ? '#' + c.id + ' · ' + c.number + '/' + c.total + ' · ' +
+    (c.acknowledged ? 'Acknowledged' : 'Dispatched') + ' · moving (est.)\n' + c.line :
+    q.pending.length ? 'Waiting · ' + s.trial : q.history.length ?
+      '#' + q.history[0].id + ' · ' + q.history[0].state : 'Queue empty';
+  $('marker').textContent = (q.paused ? 'Paused · ' : '') + (q.error || message);
+  updateBudget(true);
 }
 
 async function act(name, args = {}) {
+  if (sending && name !== 'end_trial') return;
+  const edits = name === 'edit' || (name === 'batch' && args.partial);
+  if (edits) editor.readOnly = true;
+  sending = true;
   $('err').textContent = '';
-  if (name === 'end_trial') {
-    ending = true;
-    resetQueue();
-  }
-  const row = entry(name, {});
+  updateQueue();
   try {
-    await request(name, args);
-    log(row, 'sent');
+    const response = await fetch('/action/' + name, {
+      method:'POST', body:JSON.stringify({...args, trial_token:lastStatus?.trial_token}),
+      signal:AbortSignal.timeout(5000)
+    });
+    const result = await response.json();
+    if (!result.ok) throw new Error(result.error);
+    renderStatus(result.snapshot);
+    if (name === 'edit') loadLines(result.lines);
+    if (name === 'batch' && args.partial) {
+      const rest = draft().slice(result.accepted);
+      loadLines(rest);
+      if (rest.length) $('err').textContent = result.accepted + ' queued · ' + rest.length + ' still in editor';
+    }
   } catch (error) {
-    log(row, 'unconfirmed');
-    $('err').textContent = error.message;
+    $('err').textContent = error.message + ' · check history before retrying';
   } finally {
-    if (name === 'end_trial') ending = false;
+    sending = false;
+    if (edits) editor.readOnly = false;
     updateQueue();
   }
 }
 
-$('clear').onclick = clearQueue;
-window.addEventListener('pagehide', clearQueue);
-
-function parseBatch(text) {
-  const actions = [];
-  for (const [index, line] of text.split('\n').entries()) {
-    if (!line.trim()) continue;
-    const [name, ...fields] = line.trim().toLowerCase().split(/\s+/);
-    const prefix = 'Line ' + (index + 1) + ' · ';
-    if (!['move', 'draw', 'extrude'].includes(name)) {
-      throw new Error(prefix + 'Use move, draw or extrude.');
-    }
-    const feed = name === 'extrude';
-    if (fields.length !== (feed ? 1 : 3)) {
-      throw new Error(prefix + (feed ? 'Enter E.' : 'Enter X, Y and Z.'));
-    }
-    const limit = feed ? 20 : 180;
-    if (fields.some(v => !/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(v) || Math.abs(Number(v)) > limit)) {
-      throw new Error(prefix + 'Enter distances within ±' + limit + ' mm.');
-    }
-    const [dx, dy, dz] = fields.map(Number);
-    actions.push({name, args: feed ? {de: dx} : {dx, dy, dz}});
-    if (actions.length > capacity) throw new Error('Maximum ' + capacity + ' movements.');
-  }
-  return actions;
-}
-
-function updateBatch() {
-  const info = $('batch-info');
-  const draft = $('lines').value;
-  $('edit').disabled = !waiting.length || !!draft.trim();
-  $('edit').title = draft.trim() ? 'Submit or empty the batch editor first' : 'Return unsent movements to the editor';
-  $('submit-batch').disabled = true;
-  try {
-    const actions = parseBatch(draft);
-    const available = capacity - waiting.length;
-    if (actions.length > available) throw new Error('Only ' + available + ' queue slots free.');
-    info.classList.remove('invalid');
-    info.textContent = actions.length + ' / ' + capacity + ' lines';
-    $('submit-batch').disabled = !actions.length || !active(lastStatus);
-    return actions;
-  } catch (error) {
-    info.classList.add('invalid');
-    info.textContent = error.message;
-    return [];
-  }
-}
-
-$('lines').oninput = updateBatch;
-$('submit-batch').onclick = () => {
-  const actions = updateBatch();
-  if (!active(lastStatus) || !actions.length) return;
-  $('lines').value = '';
-  for (const {name, args} of actions) enqueue(name, args);
-};
-$('edit').onclick = () => {
-  if (!waiting.length || $('lines').value.trim()) return;
-  $('lines').value = waiting.splice(0).map(({name, args, row}) => {
-    row.remove();
-    return [name, ...Object.values(args)].join(' ');
-  }).join('\n');
+editor.oninput = () => {
+  $('err').textContent = '';
+  if (editor.selectionEnd === editor.value.length) editor.scrollTop = editor.scrollHeight;
   updateQueue();
-  $('lines').focus();
 };
+editor.onkeydown = e => {
+  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+    e.preventDefault();
+    if (!e.repeat) $('submit-batch').click();
+  }
+};
+$('submit-batch').onclick = () => act('batch', {lines:draft().slice(0,lastStatus.queue.limits[0]),partial:true});
+$('repeat').onclick = () => act('batch', {lines:recent[0].lines});
+$('load').onclick = () => loadLines(recent[0].lines);
+$('recent').onchange = e => {
+  const batch = recent.find(b => b.id === Number(e.target.value));
+  if (batch) loadLines(batch.lines);
+  e.target.value = '';
+};
+$('pause').onclick = () => act('pause', {paused:!lastStatus.queue.paused});
+$('clear').onclick = () => act('clear');
+$('edit').onclick = () => act('edit', {id:lastStatus.queue.pending.at(-1).id});
+$('inspect').onclick = () => act(lastStatus.queue.inspecting ? 'return' : 'inspect');
+setInterval(updateBudget, 150);
