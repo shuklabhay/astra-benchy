@@ -2,6 +2,7 @@ const $ = id => document.getElementById(id);
 const phone = $('phone') || document.createElement('video');
 const retry = $('retry') || document.createElement('button');
 const media = navigator.mediaDevices;
+const cameraSize = {width: {ideal: 1920}, height: {ideal: 1080}};
 let connecting = false;
 const stop = stream => stream?.getTracks().forEach(track => track.stop());
 
@@ -16,7 +17,7 @@ async function connectCamera(cycle = false) {
     const cameras = async () => (await media.enumerateDevices()).filter(d => d.kind === 'videoinput');
     let list = await cameras();
     if (!list.some(d => d.label)) {
-      probe = await media.getUserMedia({video: true});
+      probe = await media.getUserMedia({video: cameraSize});
       list = await cameras();
     }
     const cams = list.filter(d => !/facetime|built-in|macbook|desk view/i.test(d.label));
@@ -34,14 +35,17 @@ async function connectCamera(cycle = false) {
         probe = null;
       } else {
         stop(probe);
-        phone.srcObject = await media.getUserMedia({video: {deviceId: {exact: next.deviceId}}});
+        phone.srcObject = await media.getUserMedia({video: {...cameraSize, deviceId: {exact: next.deviceId}}});
       }
       phone.srcObject.getVideoTracks()[0].onended = () => {
         retry.textContent = 'camera disconnected · retry';
         retry.hidden = false;
       };
     }
-    if ($('phone')) await phone.play();
+    if ($('phone')) {
+      await phone.play();
+      phone.title = `${phone.videoWidth} × ${phone.videoHeight}`;
+    }
     if (cycle) localStorage.cam = next.deviceId;
     retry.hidden = true;
   } catch (err) {
@@ -136,7 +140,7 @@ async function startRecording() {
     if (connecting) throw new Error('Camera still connecting');
     if (!phone.srcObject?.active) await connectCamera();
     if (!phone.srcObject?.active) throw new Error(retry.textContent);
-    const mimeType = ['video/mp4;codecs=avc1.42E01E', 'video/webm;codecs=vp8', 'video/mp4'].find(type => MediaRecorder.isTypeSupported(type));
+    const mimeType = ['video/mp4;codecs=avc1.42E028', 'video/webm;codecs=vp8', 'video/mp4'].find(type => MediaRecorder.isTypeSupported(type));
     if (!mimeType) throw new Error('Video recording unavailable');
     const video = new MediaRecorder(phone.srcObject, {mimeType});
     const session = await request('start', mimeType.includes('mp4') ? 'mp4' : 'webm');
