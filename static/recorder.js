@@ -69,6 +69,32 @@ function setRecording(active, pending = false) {
 const visible = Boolean($('phone'));
 
 let recorder = null;
+let shared = null;
+let ownId = null;
+let starting = false;
+
+function syncRecording(state) {
+  const previous = shared;
+  shared = state;
+  if (starting) return;
+  if (recorder) {
+    if (state?.id === ownId && state.stopping && recorder.state === 'recording') {
+      setRecording(true, true);
+      recorder.stop();
+    }
+    return;
+  }
+  if (shared) {
+    label.textContent = shared.stopping ? 'Stopping recording…' : 'Recording in another tab';
+    setRecording(true, shared.stopping);
+  } else if (previous) {
+    label.textContent = 'Recording ended';
+    setRecording(false);
+  }
+}
+
+window.addEventListener('recording-state', e => syncRecording(e.detail));
+if (lastStatus) syncRecording(lastStatus.recording);
 
 if (visible) {
   retry.onclick = () => connectCamera();
@@ -91,6 +117,8 @@ async function request(action, body, token = '') {
 }
 
 function release() {
+  starting = false;
+  ownId = null;
   if (!visible) {
     stop(phone.srcObject);
     phone.srcObject = null;
@@ -100,6 +128,7 @@ function release() {
 }
 
 async function startRecording() {
+  starting = true;
   setRecording(false, true);
   label.textContent = 'Connecting cameras…';
   let token;
@@ -110,7 +139,9 @@ async function startRecording() {
     const mimeType = ['video/mp4;codecs=avc1.42E01E', 'video/webm;codecs=vp8', 'video/mp4'].find(type => MediaRecorder.isTypeSupported(type));
     if (!mimeType) throw new Error('Video recording unavailable');
     const video = new MediaRecorder(phone.srcObject, {mimeType});
-    token = (await request('start', mimeType.includes('mp4') ? 'mp4' : 'webm')).token;
+    const session = await request('start', mimeType.includes('mp4') ? 'mp4' : 'webm');
+    token = session.token;
+    ownId = session.id;
     const watching = new AbortController();
     let uploads = Promise.resolve();
     let failure;
@@ -143,8 +174,10 @@ async function startRecording() {
     };
     video.start(1000);
     recorder = video;
+    starting = false;
     label.textContent = 'Recording';
     setRecording(true);
+    syncRecording(shared);
   } catch (err) {
     if (token) await request('stop', '', token).catch(() => {});
     label.textContent = err.message;
@@ -152,15 +185,23 @@ async function startRecording() {
   }
 }
 
-button.onclick = () => {
-  if (!recorder) startRecording();
+button.onclick = async () => {
+  if (!recorder && shared) {
+    setRecording(true, true);
+    try {
+      await request('request-stop', shared.id);
+    } catch (err) {
+      setRecording(Boolean(shared));
+      label.textContent = err.message;
+    }
+  } else if (!recorder) startRecording();
   else if (recorder.state === 'recording') {
     setRecording(true, true);
     recorder.stop();
   }
 };
 window.addEventListener('beforeunload', event => {
-  if (recorder || button.disabled) {
+  if (recorder || starting) {
     event.preventDefault();
     event.returnValue = true;
   }

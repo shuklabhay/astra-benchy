@@ -14,6 +14,8 @@ class Recording:
         self.destination = destination
         self.start = datetime.now()
         self.token = secrets.token_hex(16)
+        self.public_id = secrets.token_hex(8)
+        self.stop_requested = False
         self.folder = root / (self.start.strftime("%Y-%m-%d_%H-%M-%S") + "-" + self.token[:6])
         self.folder.mkdir(parents=True, mode=0o700)
         self.phone = self.folder / ("iphone." + extension)
@@ -84,6 +86,12 @@ class Recorder:
         self.lock = threading.Lock()
         self.active = None
 
+    def status(self):
+        session = self.active
+        if not session or not session.worker.is_alive():
+            return None
+        return {"id": session.public_id, "stopping": session.stop_requested}
+
     def request(self, action, token, data, camera_factory):
         with self.lock:
             if action == "start":
@@ -101,13 +109,18 @@ class Recorder:
                     if camera.temporary:
                         camera.closed.set()
                     raise
-                return {"token": self.active.token}
+                return {"token": self.active.token, "id": self.active.public_id}
             session = self.active
+            if action == "request-stop" and session and data == session.public_id.encode():
+                session.stop_requested = True
+                return {}
             if not session or token != session.token:
                 raise ValueError("Recording session expired")
             if action == "stop":
-                self.active = None
-                return session.finish(datetime.now())
+                try:
+                    return session.finish(datetime.now())
+                finally:
+                    self.active = None
             if action != "chunk" or not data or not session.worker.is_alive() or session.failed:
                 raise ValueError("Recording interrupted. Check " + str(session.folder))
             with session.phone.open("ab") as f:
