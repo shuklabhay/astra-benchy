@@ -13,7 +13,6 @@ if (location.origin !== 'http://127.0.0.1:' + controllerPort) {
 body{font-family:"Times New Roman",Times,serif;font-size:18px;margin:8px;background:#fff;color:#000}
 button,input,select{font-family:inherit;font-size:18px}
 input{width:5em}
-input:disabled{background:#eee;color:#777;opacity:1}
 #cams{display:flex;gap:8px}
 #external{position:relative}
 #phone{width:100%;height:100%;object-fit:contain;cursor:pointer}
@@ -35,8 +34,8 @@ body{padding-bottom:60px}
 <body>
 __CAMERAS__
 <p><select id="filament"></select> <button disabled data-a="start_trial" id="start">start trial</button> <button disabled data-a="end_trial" id="end">end trial</button></p>
-<p>x <input disabled class="g" id="dx" value="0" inputmode="decimal"> y <input disabled class="g" id="dy" value="0" inputmode="decimal"> z <input disabled class="g" id="dz" value="0" inputmode="decimal"> mm <button data-m="move" class="g" disabled>move</button> <button data-m="draw" class="g" disabled>draw</button></p>
-<p>e <input disabled class="g" id="de" title="Filament travel in mm. Positive feeds, negative retracts." value="0" inputmode="decimal"> mm <button data-e class="g" disabled>extrude</button> <span id="prime"></span></p>
+<p>x <input id="dx" value="0" inputmode="decimal"> y <input id="dy" value="0" inputmode="decimal"> z <input id="dz" value="0" inputmode="decimal"> mm <button data-m="move" class="g" disabled>move</button> <button data-m="draw" class="g" disabled>draw</button></p>
+<p>e <input id="de" title="Filament travel in mm. Positive feeds, negative retracts." value="0" inputmode="decimal"> mm <button data-e class="g" disabled>extrude</button> <span id="prime"></span></p>
 <p id="status">connecting</p>
 <p id="err"></p>
 <script>
