@@ -21,7 +21,7 @@ uv run server.py
 
 Open http://127.0.0.1:8000 in Chrome or Safari and allow the camera so the iPhone (Continuity Camera) is picked up.
 
-Both cameras are enabled by default. Set `BAMBU_SHOW_CAMERA_FEED=false` in `.env` to display “camera intentionally hidden” and disable live previews and image endpoints. Set it to `true` to restore them. Restart the server and reload the page after changing this setting.
+The external preview and recording request 1920 × 1080. The browser can choose a lower resolution if needed. Hover over the external preview to check its resolution. Both cameras are enabled by default. Set `BAMBU_SHOW_CAMERA_FEED=false` in `.env` to display “camera intentionally hidden” and disable live previews and image endpoints. Set it to `true` to restore them. Restart the server and reload the page after changing this setting.
 
 Optionally set `BAMBU_CAMERA_NAME` in `.env` to the full external camera label without surrounding quotes. Restart the server and reload the page. If the name is blank or unavailable, the page tries the saved camera, an iPhone, then the first external camera.
 
