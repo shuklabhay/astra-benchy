@@ -92,7 +92,7 @@ function syncRecording(state) {
     label.textContent = shared.stopping ? 'Stopping recording…' : 'Recording in another tab';
     setRecording(true, shared.stopping);
   } else if (previous) {
-    label.textContent = 'Recording ended';
+    label.textContent = '';
     setRecording(false);
   }
 }
@@ -167,9 +167,9 @@ async function startRecording() {
       label.textContent = 'Saving to Downloads…';
       try {
         await uploads;
-        const result = await request('stop', '', token);
+        await request('stop', '', token);
         if (failure) throw failure;
-        label.textContent = 'Saved both videos to Downloads · ' + result.range;
+        label.textContent = '';
       } catch (err) {
         label.textContent = err.message;
       } finally {
