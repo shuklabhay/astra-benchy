@@ -17,7 +17,6 @@ p{margin:10px 0}
 <p><select id="filament"></select> <button data-a="start_trial" id="start">start trial</button> <button data-a="end_trial" id="end">end trial</button></p>
 <p>x <input id="dx" value="0" inputmode="decimal"> y <input id="dy" value="0" inputmode="decimal"> z <input id="dz" value="0" inputmode="decimal"> mm <button data-m="move" class="g">move</button> <button data-m="draw" class="g">draw</button></p>
 <p>e <input id="de" value="0" inputmode="decimal"> mm <button data-e class="g">extrude</button></p>
-<p>retract <input id="sr" inputmode="decimal"> mm hop <input id="sh" inputmode="decimal"> mm speed <input id="ss" inputmode="decimal"> mm/s <button id="set">set</button></p>
 <p id="status">connecting</p>
 <p id="err"></p>
 <script>
@@ -39,8 +38,6 @@ document.querySelectorAll('button[data-a]').forEach(b => bind(b, () => act(b.dat
 document.querySelectorAll('button[data-m]').forEach(b => bind(b, () =>
   act(b.dataset.m, {dx: num('dx'), dy: num('dy'), dz: num('dz')})));
 bind(document.querySelector('button[data-e]'), () => act('extrude', {de: num('de')}));
-bind($('set'), () => act('settings', {retract: num('sr'), hop: num('sh'), speed: num('ss')}));
-let shown = '';
 
 fetch('/filaments').then(r => r.json()).then(f => {
   for (const [k, v] of Object.entries(f)) $('filament').add(new Option(v, k));
@@ -61,8 +58,6 @@ es.onmessage = e => {
     `layer ${s.layer}`,
     `fan ${s.fan}%`,
   ].join(' · ');
-  const st = JSON.stringify(s.settings);
-  if (st !== shown) { shown = st; $('sr').value = s.settings.retract; $('sh').value = s.settings.hop; $('ss').value = s.settings.speed; }
   document.querySelectorAll('.g').forEach(b => b.disabled = s.trial !== 'ready');
   $('start').disabled = s.trial !== 'idle' && s.trial !== 'error';
   $('end').disabled = s.trial === 'idle';

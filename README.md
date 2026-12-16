@@ -37,12 +37,15 @@ Prints latency for each hop: click to response, click to MQTT publish, paho to s
 
 ## Trial flow
 
-1. **start trial**: bed to profile, nozzle at 170 for Bambu's own A1 mini nozzle wipe (`gcode/a1mini_wipe_nozzle.gcode`, from Bambu Studio's start G-code, no extrusion), then home and wait low at the front-left corner with the nozzle at 140 until the bed is hot. Only then does the nozzle heat to the profile, so it does not ooze for minutes. Once hot it lays a 15 mm purge line along the front edge, retracts, parks at X90 Y90 Z10 and unlocks.
+The page gives the agent operator-level controls and nothing more. The harness only does what a person at the machine would never do by hand (wipe, purge, hold temperature, extrusion amount per line); everything about managing the print is the agent's job.
+
+1. **start trial**: bed to profile, nozzle at 170 for Bambu's own A1 mini nozzle wipe (`gcode/a1mini_wipe_nozzle.gcode`, from Bambu Studio's start G-code, no extrusion), then home and wait low at the front-left corner with the nozzle at 140 until the bed is hot. Then the nozzle heats to the profile, lays a 15 mm purge line along the front edge and parks at X90 Y90 Z10, primed and not retracted.
 2. **move**: relative x/y/z travel, no extrusion, clamped to the 180 x 180 bed.
-3. **draw**: the same relative move while extruding a 0.42 mm line at the current layer height (profile flow ratio, max volumetric speed). The first draw undoes the purge retract. Part fan stays off for the first 3 layers.
-4. **settings** (retract, hop, speed): every draw ends by pulling the filament back by `retract` mm and lifting the nozzle by `hop` mm, so it does not ooze blobs while the agent decides the next step; the next draw lowers and pushes it back first. A move retracts first if needed and travels lifted by `hop`. `speed` is the draw speed (still capped by the profile's max volumetric speed). Defaults 0.8 mm, 0.4 mm, 30 mm/s.
-5. **extrude**: push (or pull, if negative) a typed amount of filament, up to 20 mm.
-6. **end trial**: heaters and fan off, lift 10 mm, bed forward.
+3. **draw**: the same relative move while extruding a 0.42 mm line at the current layer height (profile flow ratio, max volumetric speed). Part fan stays off for the first 3 layers.
+4. **extrude**: push a typed amount of filament, negative retracts, up to 20 mm either way.
+5. **end trial**: heaters and fan off, lift 10 mm, bed forward.
+
+Nothing retracts or lifts on its own. A hot nozzle that sits still oozes, and a travel move with filament pushed forward strings, so the agent has to retract and lift before pausing or travelling and push the filament back before drawing again. The page shows temperatures, position and layer, not how much filament is retracted: the agent has to keep track of that.
 
 While a trial is ready the server re-sends the profile temperatures every 60 s. If the printer drops a target anyway (the A1 mini idle heater timeout), controls lock as `reheating` until it is back.
 

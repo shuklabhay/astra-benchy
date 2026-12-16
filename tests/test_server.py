@@ -37,8 +37,6 @@ def reset():
     p = server.printer
     p.end_trial()
     p.pos = None
-    p.settings = {"retract": 0.0, "hop": 0.0, "speed": 30.0}
-    p.hopped = False
     p.client.sent.clear()
     p.client.inject({"nozzle_temper": 25.0, "bed_temper": 25.0, "gcode_state": "IDLE",
                      "nozzle_target_temper": 245, "bed_target_temper": 75})
@@ -77,7 +75,6 @@ def make_ready(c):
             break
         time.sleep(0.01)
     assert server.printer.trial == "ready"
-    server.printer.retracted = 0.0
     server.printer.client.sent.clear()
 
 
@@ -131,7 +128,8 @@ def test_start_trial_wipes_heats_bed_then_nozzle_purges_then_unlocks(port):
     print(f"\nheated -> unlocked: {(time.perf_counter() - t0) * 1000:.3f}ms")
     assert time.perf_counter() - t0 < 0.05
     assert sent_params()[4] == server.PURGE + "\n"
-    assert server.printer.pos == [90.0, 90.0, 10.0] and server.printer.retracted == 0.8
+    assert server.printer.pos == [90.0, 90.0, 10.0]
+    assert not any("E-" in l for l in server.PURGE.splitlines())
     assert post(c, "start_trial")[0] == 200
     assert len(server.printer.client.sent) == 5
 
@@ -190,37 +188,8 @@ def test_move_combines_axes_and_tracks_position(port):
     make_ready(c)
     assert post(c, "move", {"dx": 10, "dy": -5.5, "dz": -9.8})[0] == 200
     assert post(c, "move", {"dz": 1})[0] == 200
-    assert sent_params() == ["G90\nM83\nG1 X100.000 Y84.500 Z0.200 F6000\n", "G90\nM83\nG1 X100.000 Y84.500 Z1.200 F1200\n"]
+    assert sent_params() == ["G90\nG1 X100.000 Y84.500 Z0.200 F6000\n", "G90\nG1 X100.000 Y84.500 Z1.200 F1200\n"]
     assert server.printer.status()["pos"] == [100.0, 84.5, 1.2]
-
-
-def test_draw_retracts_and_hops_at_end_then_restores(port):
-    c = http.client.HTTPConnection("127.0.0.1", port)
-    make_ready(c)
-    assert post(c, "settings", {"retract": 0.8, "hop": 0.4, "speed": 25})[0] == 200
-    post(c, "move", {"dz": -9.8})
-    post(c, "draw", {"dx": 10})
-    post(c, "draw", {"dy": 10})
-    post(c, "move", {"dx": 20})
-    post(c, "draw", {"dx": 5})
-    move1, draw1, draw2, travel, draw3 = [p.splitlines() for p in sent_params()]
-    e = 10 * 0.42 * 0.2 / (math.pi * 0.875 ** 2) * 0.95
-    assert move1 == ["G90", "M83", "G1 E-0.8 F2400", "G1 X90.000 Y90.000 Z0.600 F1200"]
-    assert draw1 == ["G90", "M83", "G1 Z0.200 F1200", "G1 E0.8 F2400",
-                     f"G1 X100.000 Y90.000 Z0.200 E{e:.5f} F1500", "G1 E-0.8 F2400", "G1 Z0.600 F1200"]
-    assert draw2[2:4] == ["G1 Z0.200 F1200", "G1 E0.8 F2400"] and draw2[-2:] == ["G1 E-0.8 F2400", "G1 Z0.600 F1200"]
-    assert travel == ["G90", "M83", "G1 X120.000 Y100.000 Z0.600 F6000"]
-    assert draw3[2:4] == ["G1 Z0.200 F1200", "G1 E0.8 F2400"]
-    assert server.printer.status()["pos"] == [125.0, 100.0, 0.2]
-    assert server.printer.status()["settings"] == {"retract": 0.8, "hop": 0.4, "speed": 25.0}
-
-
-def test_settings_validated(port):
-    c = http.client.HTTPConnection("127.0.0.1", port)
-    for bad in ({"retract": 9}, {"hop": -1}, {"speed": 0}, {"speed": "fast"}, {"hop": float("nan")}):
-        assert post(c, "settings", bad)[0] == 400
-    assert server.printer.settings == {"retract": 0.0, "hop": 0.0, "speed": 30.0}
-    assert server.printer.client.sent == []
 
 
 def test_move_clamped_to_bed(port):
@@ -258,18 +227,13 @@ def test_draw_layer_height_and_fan(port):
 
 
 def test_draw_speed_capped_by_volumetric(port, monkeypatch):
+    monkeypatch.setattr(server, "DRAW_V", 100.0)
     c = http.client.HTTPConnection("127.0.0.1", port)
     make_ready(c)
-    server.printer.settings["speed"] = 60.0
     post(c, "move", {"dz": -9.6})
     server.printer.client.sent.clear()
     post(c, "draw", {"dx": 10})
     assert sent_params()[0].endswith("F3214\n")
-    server.printer.settings["speed"] = 60.0
-    post(c, "move", {"dz": -0.2})
-    server.printer.client.sent.clear()
-    post(c, "draw", {"dx": 5})
-    assert sent_params()[0].endswith("F3600\n")
 
 
 @pytest.mark.parametrize("body", [{"dx": "abc"}, {"dx": float("nan")}, {"dy": 1e9}, {"dz": [1]}])
@@ -312,21 +276,10 @@ def test_extrude_typed_amount(port):
     assert len(server.printer.client.sent) == 2
 
 
-def test_first_draw_after_wipe_unretracts(port):
-    c = http.client.HTTPConnection("127.0.0.1", port)
-    make_ready(c)
-    server.printer.retracted = 1.0
-    post(c, "move", {"dz": -9.8})
-    post(c, "draw", {"dx": 5})
-    post(c, "draw", {"dx": 5})
-    p = sent_params()
-    assert "G1 E1 F2400" in p[1].splitlines() and not any(l.startswith("G1 E1 ") for l in p[2].splitlines())
-
-
 def test_removed_actions_rejected(port):
     c = http.client.HTTPConnection("127.0.0.1", port)
     make_ready(c)
-    for a in ("start_extrude", "stop_extrude", "retract", "home", "jog"):
+    for a in ("start_extrude", "stop_extrude", "retract", "home", "jog", "settings"):
         assert post(c, a)[0] == 400
     assert server.printer.client.sent == []
 
