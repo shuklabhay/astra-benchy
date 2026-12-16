@@ -1,4 +1,4 @@
-const capacity = 8;
+const capacity = 16;
 const waiting = [];
 let sending = null;
 let pacing = null;
