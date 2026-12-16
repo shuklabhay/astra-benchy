@@ -27,7 +27,9 @@ Optionally set `BAMBU_CAMERA_NAME` in `.env` to the full external camera label w
 
 ## Shared controls
 
-You can edit X, Y, Z and E at any time. During an active trial, each Move, Draw or Extrude click captures the current distances. Up to eight actions can wait in this tab during warmup, reheating or another move. Queue the indicated positive extrusion before the first Draw. The action log shows the last 150 entries above the line and upcoming actions below. Sent means the controller accepted the request. The page estimates motion time from distance and feed rate, so check the camera for physical completion.
+You can edit X, Y, Z and E at any time. During an active trial, each Move, Draw or Extrude click captures the current distances. Up to 16 actions can wait in this tab during warmup, reheating or another move. Queue the indicated positive extrusion before the first Draw. The Movements panel shows the last 150 entries above the line and upcoming actions below. Sent means the controller accepted the request. The page estimates motion time from distance and feed rate, so check the camera for physical completion.
+
+Choose Batch to type or paste one relative movement per line, separated by spaces or tabs. Use `move X Y Z`, `draw X Y Z` or `extrude E` in millimeters. Queue batch checks every line and available space before adding any movements. The controller still checks each movement as it runs. Edit queue pulls all unsent movements into an empty editor. Delete or change lines and select Queue batch to resume. A movement already sent can still finish.
 
 Clear queue drops unsent actions. End bypasses the queue. A rejected request, lost connection, trial change or page reload discards waiting actions. Use one control tab because other tabs share the printer but have separate queues and logs.
 

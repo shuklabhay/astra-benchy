@@ -40,7 +40,7 @@ open.hidden = false;
 
 function showViewer(active) {
   cams.classList.toggle('expanded', active);
-  for (const element of document.querySelectorAll('body > p, #recording')) element.inert = active;
+  for (const element of document.querySelectorAll('body > p, #controls, #activity, #recording')) element.inert = active;
   if (!active) cams.dispatchEvent(new Event('resetzoom'));
   (active ? close : open).focus({preventScroll: true});
 }

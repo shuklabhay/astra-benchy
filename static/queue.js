@@ -1,4 +1,4 @@
-const capacity = 8;
+const capacity = 16;
 const waiting = [];
 let sending = null;
 let pacing = null;
@@ -36,6 +36,7 @@ function active(s) {
 }
 
 function updateQueue() {
+  updateBatch();
   const full = waiting.length >= capacity;
   const enabled = active(lastStatus) && !full;
   document.querySelectorAll('.g').forEach(b => b.disabled = !enabled);
@@ -114,3 +115,75 @@ async function act(name, args = {}) {
 
 $('clear').onclick = clearQueue;
 window.addEventListener('pagehide', clearQueue);
+
+function showBatch(open) {
+  $('single').hidden = open;
+  $('batch').hidden = !open;
+  $('single-mode').setAttribute('aria-pressed', String(!open));
+  $('batch-mode').setAttribute('aria-pressed', String(open));
+  if (open) $('lines').focus();
+}
+
+function parseBatch(text) {
+  const actions = [];
+  for (const [index, line] of text.split('\n').entries()) {
+    if (!line.trim()) continue;
+    const [name, ...fields] = line.trim().toLowerCase().split(/\s+/);
+    const prefix = 'Line ' + (index + 1) + ' · ';
+    if (!['move', 'draw', 'extrude'].includes(name)) {
+      throw new Error(prefix + 'Use move, draw or extrude.');
+    }
+    const feed = name === 'extrude';
+    if (fields.length !== (feed ? 1 : 3)) {
+      throw new Error(prefix + (feed ? 'Enter E.' : 'Enter X, Y and Z.'));
+    }
+    const limit = feed ? 20 : 180;
+    if (fields.some(v => !/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(v) || Math.abs(Number(v)) > limit)) {
+      throw new Error(prefix + 'Enter distances within ±' + limit + ' mm.');
+    }
+    const [dx, dy, dz] = fields.map(Number);
+    actions.push({name, args: feed ? {de: dx} : {dx, dy, dz}});
+    if (actions.length > capacity) throw new Error('Maximum ' + capacity + ' movements.');
+  }
+  return actions;
+}
+
+function updateBatch() {
+  const info = $('batch-info');
+  const draft = $('lines').value;
+  $('edit').disabled = !waiting.length || !!draft.trim();
+  $('edit').title = draft.trim() ? 'Submit or empty the batch editor first' : 'Return unsent movements to the editor';
+  $('submit-batch').disabled = true;
+  try {
+    const actions = parseBatch(draft);
+    const available = capacity - waiting.length;
+    if (actions.length > available) throw new Error('Only ' + available + ' queue slots free.');
+    info.classList.remove('invalid');
+    info.textContent = actions.length + ' / ' + capacity + ' lines';
+    $('submit-batch').disabled = !actions.length || !active(lastStatus);
+    return actions;
+  } catch (error) {
+    info.classList.add('invalid');
+    info.textContent = error.message;
+    return [];
+  }
+}
+
+$('single-mode').onclick = () => showBatch(false);
+$('batch-mode').onclick = () => showBatch(true);
+$('lines').oninput = updateBatch;
+$('submit-batch').onclick = () => {
+  const actions = updateBatch();
+  if (!active(lastStatus) || !actions.length) return;
+  $('lines').value = '';
+  for (const {name, args} of actions) enqueue(name, args);
+};
+$('edit').onclick = () => {
+  if (!waiting.length || $('lines').value.trim()) return;
+  $('lines').value = waiting.splice(0).map(({name, args, row}) => {
+    row.remove();
+    return [name, ...Object.values(args)].join(' ');
+  }).join('\n');
+  updateQueue();
+  showBatch(true);
+};
