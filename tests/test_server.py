@@ -108,7 +108,7 @@ def test_hidden_cameras(port, monkeypatch):
     assert "camera intentionally hidden" in body
     assert "getUserMedia" not in body and "/frame" not in body and "Phone" not in body
     assert "start trial" in body and "/events" in body
-    for path in ("/frame?after=0", "/printer.mjpg"):
+    for path in ("/frame?after=0", "/preview?after=0", "/printer.mjpg"):
         c.request("GET", path)
         response = c.getresponse()
         assert response.status == 404
@@ -533,3 +533,24 @@ def test_hidden_recording(port, monkeypatch):
         movie = root / "downloads" / f"Bambu {times}.mp4"
         assert b"h264" in subprocess.check_output(["ffprobe", "-v", "error", "-show_streams", str(movie)])
         c.close()
+
+
+def test_preview_keeps_raw_frame_and_caches_correction(port, monkeypatch):
+    calls = []
+
+    def correct(frame):
+        calls.append(frame)
+        return b"corrected"
+
+    monkeypatch.setattr(server, "preview", correct)
+    camera = server.camera
+    with camera.cond:
+        fid, frame = camera.fid, camera.frame
+    assert camera.corrected(fid, frame) == camera.corrected(fid, frame) == b"corrected"
+    assert calls == [frame]
+    c = http.client.HTTPConnection("127.0.0.1", port)
+    c.request("GET", "/preview?after=0")
+    assert c.getresponse().read() == b"corrected"
+    c.request("GET", "/frame?after=0")
+    assert c.getresponse().read() == frame
+    c.close()

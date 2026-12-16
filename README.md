@@ -31,7 +31,7 @@ Click the red dot at the bottom right of the printer page to record both cameras
 
 Recordings require FFmpeg with libx264 on the server PATH and browser permission for the external camera. With previews hidden, the button activates both cameras for recording only. Neither preview appears and the image endpoints stay disabled.
 
-The server saves two silent videos directly in `~/Downloads`, named for the camera and local start and stop times, such as `Bambu 2026-12-15 19-32-01 to 2026-12-15 19-32-04.mp4`. The Bambu file uses the original camera colors. The external camera uses MP4 or WebM depending on the browser. Interrupted files may remain in `tmp_skydive-benchy/recordings/`.
+The server saves two silent videos directly in `~/Downloads`, named for the camera and local start and stop times, such as `Bambu 2026-12-15 19-32-01 to 2026-12-15 19-32-04.mp4`. The Bambu preview and recording share lens and color correction tuned to this A1 mini. The preview falls back to raw frames if FFmpeg is unavailable. The raw frame and MJPEG endpoints and the external camera remain unmodified. The external camera uses MP4 or WebM depending on the browser. Interrupted files may remain in `tmp_skydive-benchy/recordings/`.
 
 Offline, with no printer:
 

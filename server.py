@@ -11,6 +11,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from camera_filter import preview
 from recording import Recorder
 
 ROOT = Path(__file__).parent
@@ -433,6 +434,9 @@ class Printer:
 class Camera:
     def __init__(self, temporary=False):
         self.temporary = temporary
+        self.preview_lock = threading.Lock()
+        self.preview_fid = -1
+        self.preview_frame = None
         self.closed = threading.Event()
         self.frame = None
         self.fid = 0
@@ -447,6 +451,13 @@ class Camera:
             self.fid += 1
             self.pushed_at = time.perf_counter()
             self.cond.notify_all()
+
+    def corrected(self, fid, frame):
+        with self.preview_lock:
+            if self.preview_fid != fid:
+                self.preview_frame = preview(frame)
+                self.preview_fid = fid
+            return self.preview_frame
 
     def run_mock(self):
         path = Path(os.environ.get("BAMBU_MOCK_JPEG", ROOT / "tmp_skydive-benchy" / "frame.jpg"))
@@ -550,6 +561,8 @@ class Handler(BaseHTTPRequestHandler):
             self.events()
         elif camera is not None and self.path == "/printer.mjpg":
             self.stream()
+        elif camera is not None and self.path.partition("?")[0] == "/preview":
+            self.one_frame(correct=True)
         elif camera is not None and self.path.startswith("/frame"):
             self.one_frame()
         else:
@@ -572,7 +585,7 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
-    def one_frame(self):
+    def one_frame(self, correct=False):
         try:
             after = int(self.path.partition("after=")[2] or 0)
         except ValueError:
@@ -586,6 +599,8 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         self.send_response(200)
+        if correct:
+            frame = camera.corrected(fid, frame)
         self.send_header("Content-Type", "image/jpeg")
         self.send_header("Content-Length", str(len(frame)))
         self.send_header("X-Frame", str(fid))
