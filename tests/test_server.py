@@ -90,6 +90,12 @@ def test_index_and_filaments(port):
     assert json.loads(c.getresponse().read()) == {"overture_petg": "Overture PETG"}
 
 
+def test_camera_label_is_escaped():
+    body = server.render_index('Phone "A" & <B>').decode()
+    assert 'data-camera-name="Phone &quot;A&quot; &amp; &lt;B&gt;"' in body
+    assert b'data-camera-name=""' in server.render_index("")
+
+
 def test_overture_trial_profile():
     f = server.FILAMENTS["overture_petg"]
     assert (f["nozzle"], f["bed"], f["flow_ratio"], f["max_volumetric_speed"]) == (240, 75, 0.95, 9)

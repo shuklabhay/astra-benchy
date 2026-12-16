@@ -1,3 +1,4 @@
+import html
 import json
 import math
 import os
@@ -482,7 +483,14 @@ class Camera:
 
 printer = Printer()
 camera = Camera()
-INDEX = (ROOT / "static" / "index.html").read_bytes()
+
+
+def render_index(camera_name):
+    template = (ROOT / "static" / "index.html").read_text()
+    return template.replace("__CAMERA_NAME__", html.escape(camera_name)).encode()
+
+
+INDEX = render_index(ENV.get("BAMBU_CAMERA_NAME", ""))
 
 
 class Handler(BaseHTTPRequestHandler):
