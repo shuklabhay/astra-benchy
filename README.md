@@ -40,8 +40,9 @@ Prints latency for each hop: click to response, click to MQTT publish, paho to s
 1. **start trial**: bed to profile, nozzle at 170 for Bambu's own A1 mini nozzle wipe (`gcode/a1mini_wipe_nozzle.gcode`, from Bambu Studio's start G-code, no extrusion), then home and wait low at the front-left corner with the nozzle at 140 until the bed is hot. Only then does the nozzle heat to the profile, so it does not ooze for minutes. Once hot it lays a 15 mm purge line along the front edge, retracts, parks at X90 Y90 Z10 and unlocks.
 2. **move**: relative x/y/z travel, no extrusion, clamped to the 180 x 180 bed.
 3. **draw**: the same relative move while extruding a 0.42 mm line at the current layer height (profile flow ratio, max volumetric speed). The first draw undoes the purge retract. Part fan stays off for the first 3 layers.
-4. **extrude**: push (or pull, if negative) a typed amount of filament, up to 20 mm.
-5. **end trial**: heaters and fan off, lift 10 mm, bed forward.
+4. **settings** (retract, hop, speed): every draw ends by pulling the filament back by `retract` mm and lifting the nozzle by `hop` mm, so it does not ooze blobs while the agent decides the next step; the next draw lowers and pushes it back first. A move retracts first if needed and travels lifted by `hop`. `speed` is the draw speed (still capped by the profile's max volumetric speed). Defaults 0.8 mm, 0.4 mm, 30 mm/s.
+5. **extrude**: push (or pull, if negative) a typed amount of filament, up to 20 mm.
+6. **end trial**: heaters and fan off, lift 10 mm, bed forward.
 
 While a trial is ready the server re-sends the profile temperatures every 60 s. If the printer drops a target anyway (the A1 mini idle heater timeout), controls lock as `reheating` until it is back.
 
