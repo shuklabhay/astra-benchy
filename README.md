@@ -48,4 +48,4 @@ While a trial is ready the server re-sends the profile temperatures every 60 s. 
 
 ## Guard rails
 
-Temperatures come only from `profiles/overture_petg.json` (copied from the Bambu Studio preset: 270 nozzle, 75 textured PEI bed, set `BAMBU_PLATE=smooth_pei` for 70). Nothing moves or extrudes until the trial is ready, extruding needs at least 220, and a trial will not start while the printer is running a print job.
+Temperatures come only from `profiles/overture_petg.json` (copied from the Bambu Studio preset, nozzle lowered from its 270 to 245 to cut ooze during slow agent steps, 75 textured PEI bed, set `BAMBU_PLATE=smooth_pei` for 70). Nothing moves or extrudes until the trial is ready, extruding needs at least 220, and a trial will not start while the printer is running a print job.

@@ -41,7 +41,7 @@ def reset():
     p.hopped = False
     p.client.sent.clear()
     p.client.inject({"nozzle_temper": 25.0, "bed_temper": 25.0, "gcode_state": "IDLE",
-                     "nozzle_target_temper": 270, "bed_target_temper": 75})
+                     "nozzle_target_temper": 245, "bed_target_temper": 75})
     yield
     p.end_trial()
 
@@ -71,7 +71,7 @@ def make_ready(c):
     assert post(c, "start_trial")[0] == 200
     server.printer.client.inject({"bed_temper": 75.0})
     time.sleep(0.02)
-    server.printer.client.inject({"nozzle_temper": 270.0})
+    server.printer.client.inject({"nozzle_temper": 245.0})
     for _ in range(100):
         if server.printer.trial == "ready":
             break
@@ -95,7 +95,7 @@ def test_index_and_filaments(port):
 
 def test_profile_matches_bambu_preset():
     f = server.FILAMENTS["overture_petg"]
-    assert (f["nozzle"], f["bed"], f["flow_ratio"], f["max_volumetric_speed"]) == (270, 75, 0.95, 9)
+    assert (f["nozzle"], f["bed"], f["flow_ratio"], f["max_volumetric_speed"]) == (245, 75, 0.95, 9)
 
 
 def test_controls_locked_until_trial_ready(port):
@@ -120,12 +120,12 @@ def test_start_trial_wipes_heats_bed_then_nozzle_purges_then_unlocks(port):
     assert len(server.printer.client.sent) == 3
     server.printer.client.inject({"bed_temper": 74.0})
     time.sleep(0.05)
-    assert sent_params()[3] == "M104 S270\n"
-    server.printer.client.inject({"nozzle_temper": 262.0})
+    assert sent_params()[3] == "M104 S245\n"
+    server.printer.client.inject({"nozzle_temper": 237.0})
     time.sleep(0.05)
     assert server.printer.trial == "heating" and len(server.printer.client.sent) == 4
     t0 = time.perf_counter()
-    server.printer.client.inject({"nozzle_temper": 266.0})
+    server.printer.client.inject({"nozzle_temper": 241.0})
     while server.printer.trial != "ready":
         time.sleep(0.0005)
     print(f"\nheated -> unlocked: {(time.perf_counter() - t0) * 1000:.3f}ms")
@@ -139,15 +139,15 @@ def test_start_trial_wipes_heats_bed_then_nozzle_purges_then_unlocks(port):
 def test_heater_drop_locks_reheats_and_unlocks(port):
     c = http.client.HTTPConnection("127.0.0.1", port)
     make_ready(c)
-    server.printer.client.inject({"nozzle_target_temper": 270, "bed_target_temper": 75})
+    server.printer.client.inject({"nozzle_target_temper": 245, "bed_target_temper": 75})
     time.sleep(0.1)
     server.printer.client.sent.clear()
-    server.printer.client.inject({"nozzle_target_temper": 38, "nozzle_temper": 236.0})
+    server.printer.client.inject({"nozzle_target_temper": 38, "nozzle_temper": 230.0})
     time.sleep(0.1)
     assert server.printer.trial == "reheating"
-    assert sent_params()[0] == "M104 S270\nM140 S75\n"
+    assert sent_params()[0] == "M104 S245\nM140 S75\n"
     assert post(c, "draw", {"dx": 1}) == (400, {"ok": False, "error": "trial reheating"})
-    server.printer.client.inject({"nozzle_target_temper": 270, "nozzle_temper": 268.0})
+    server.printer.client.inject({"nozzle_target_temper": 245, "nozzle_temper": 244.0})
     time.sleep(0.15)
     assert server.printer.trial == "ready"
     assert post(c, "move", {"dx": 1})[0] == 200
@@ -156,9 +156,9 @@ def test_heater_drop_locks_reheats_and_unlocks(port):
 def test_heat_keepalive_while_ready(port):
     c = http.client.HTTPConnection("127.0.0.1", port)
     make_ready(c)
-    server.printer.client.inject({"nozzle_target_temper": 270, "bed_target_temper": 75})
+    server.printer.client.inject({"nozzle_target_temper": 245, "bed_target_temper": 75})
     time.sleep(0.7)
-    assert sent_params().count("M104 S270\nM140 S75\n") >= 1
+    assert sent_params().count("M104 S245\nM140 S75\n") >= 1
     assert server.printer.trial == "ready"
 
 
