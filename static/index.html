@@ -10,6 +10,7 @@ input{width:5em}
 #cams{display:flex;gap:8px}
 #cams>*{flex:1;min-width:0;aspect-ratio:4/3;max-height:55vh;background:#000;object-fit:contain}
 p{margin:10px 0}
+#status{white-space:pre-line;line-height:1.25;font-variant-numeric:tabular-nums}
 </style>
 </head>
 <body>
@@ -44,20 +45,18 @@ fetch('/filaments').then(r => r.json()).then(f => {
   $('filament').onchange = () => act('filament', {id: $('filament').value});
 });
 
-const deg = (now, target) => `${now == null ? '?' : Math.round(now)} °C` + (target ? ` → ${Math.round(target)} °C` : '');
+const deg = v => v == null ? '?' : Math.round(v);
+const temp = (now, target) => `${deg(now)} / ${deg(target)} °C`;
 const es = new EventSource('/events');
 es.onmessage = e => {
   const s = JSON.parse(e.data);
-  const pos = s.pos ? `x ${s.pos[0].toFixed(2)} y ${s.pos[1].toFixed(2)} z ${s.pos[2].toFixed(2)}` : 'x ? y ? z ?';
+  const pos = s.pos ? s.pos.map(v => v.toFixed(2)).join(', ') : '?, ?, ?';
   $('status').textContent = [
-    s.connected ? 'online' : 'offline',
-    `trial ${s.trial}`,
-    `nozzle ${deg(s.nozzle, s.nozzle_target)}`,
-    `bed ${deg(s.bed, s.bed_target)}`,
-    pos,
-    `layer ${s.layer}`,
-    `fan ${s.fan}%`,
-  ].join(' · ');
+    `${s.connected ? 'online' : 'offline'} · trial ${s.trial}`,
+    `layer ${s.layer} · fan ${s.fan}%`,
+    `nozzle ${temp(s.nozzle, s.nozzle_target)} · bed ${temp(s.bed, s.bed_target)}`,
+    `position (${pos}) mm`,
+  ].join('\n');
   document.querySelectorAll('.g').forEach(b => b.disabled = s.trial !== 'ready');
   $('start').disabled = s.trial !== 'idle' && s.trial !== 'error';
   $('end').disabled = s.trial === 'idle';
