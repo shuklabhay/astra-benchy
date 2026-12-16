@@ -2,6 +2,7 @@
 <html>
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>a1 mini</title>
 <script>
 const controllerPort = Number('__PORT__') || 8000;
@@ -10,39 +11,46 @@ if (location.origin !== 'http://127.0.0.1:' + controllerPort) {
 }
 </script>
 <style>
-body{font-family:"Times New Roman",Times,serif;font-size:18px;margin:8px;background:#fff;color:#000}
-button,textarea,select{font-family:inherit;font-size:18px}
-textarea{display:block;box-sizing:border-box;width:100%;margin:5px 0;resize:vertical}
-#batch-footer,#activity header{display:flex;align-items:center;justify-content:space-between;gap:5px}
-#batch-info.invalid{color:#a00}
-#cams{display:flex;gap:8px}
-#trials{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+body{font:clamp(14px,2.5dvh,18px) "Times New Roman",Times,serif;margin:0;padding:8px;box-sizing:border-box;height:100dvh;display:flex;flex-direction:column;gap:6px;background:#fff;color:#000}
+button,textarea,select{font:inherit;min-width:0}
+textarea{display:block;box-sizing:border-box;width:100%;margin:3px 0;resize:none;height:clamp(3em,11dvh,8em)}
+#batch-footer,#activity header,#trials,#recording{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+#batch-footer,#activity header{justify-content:space-between}
+#batch-info.invalid,#err{color:#a00}
+#cams{display:flex;gap:8px;flex:0 1 min(34dvh,36vw);min-height:0}
 #view-cameras{margin-left:auto}
 #phone{cursor:pointer}
 #retry{all:unset;position:absolute;text-align:center;inset:0;margin:auto;background:black;color:white;cursor:pointer}
 #retry[hidden]{display:none}
-#cams>.feed{flex:1;min-width:0;aspect-ratio:4/3;max-height:55vh;background:#000;object-fit:contain}
-p{margin:10px 0}
-#status{white-space:pre-line;line-height:1.25;font-variant-numeric:tabular-nums}
-body{padding-bottom:40px}
-body:has(#cams.expanded) #activity{visibility:hidden}
-#activity{font-variant-numeric:tabular-nums;margin-top:24px}
-#activity::before{content:"";display:block;height:1px;background:#aaa;margin-bottom:12px}
-#marker{display:flex;align-items:center;gap:8px}
-#activity header{margin-bottom:4px}
-#clear{margin-right:auto;flex:none}
-#activity section{height:5em;line-height:1.25;overflow:auto;overflow-anchor:none;overflow-wrap:anywhere}
-#history{display:flex;flex-direction:column-reverse}
+#cams>.feed{flex:1;min-width:0;background:#000}
+p{margin:0}
+#status,#err{white-space:pre-line;overflow-wrap:anywhere;line-height:1.15;font-variant-numeric:tabular-nums;max-height:22dvh;overflow:auto;flex:none}
+#activity{flex:1 0 7em;min-height:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:auto auto minmax(0,1fr);gap:3px 10px;border-top:1px solid #aaa;padding-top:5px;font-variant-numeric:tabular-nums}
+#activity header{grid-column:1/-1}
+#activity section{overflow:auto;overflow-anchor:none;overflow-wrap:anywhere;line-height:1.25}
 #activity section>div{white-space:pre-wrap}
-#marker::before,#marker::after{content:"";height:1px;background:currentColor;flex:1}
-#marker{margin:3px 0}
+#activity section:empty::after{content:"None";color:#666}
+#marker{color:#555}
 #err:empty{display:none}
-#recording{position:fixed;left:0;right:0;bottom:0;padding:4px 0 4px 8px;background:white;display:flex;align-items:center;gap:10px}
-#record{width:28px;height:28px;padding:0;border:0;background:transparent;display:grid;place-items:center;cursor:pointer}
+#recording{border-top:1px solid #aaa;flex-wrap:nowrap}
+#clear{margin-right:auto;flex:none}
+
+@media(max-height:520px){
+  body{gap:3px;padding:4px}
+  #cams:not(.expanded){display:none}
+  #status,#err{max-height:17dvh}
+  #activity{flex-basis:5.75em}
+  textarea{height:3em}
+}
+@media(max-width:400px){
+  #filament{max-width:30vw}
+  #marker{font-size:.9em}
+}
+#record{flex:none;width:28px;height:28px;padding:0;border:0;background:transparent;display:grid;place-items:center;cursor:pointer}
 #record::before{content:"";width:10px;height:10px;border-radius:50%;background:#dc2626}
 #record[aria-pressed="true"]::before{border-radius:1px}
 #record:disabled{opacity:.55;cursor:wait}
-#record-status{font:14px system-ui;max-width:min(320px,65vw);background:white;overflow-wrap:anywhere}
+#record-status{min-width:0;max-height:3em;overflow:auto;font:14px system-ui;max-width:min(320px,65vw);background:white;overflow-wrap:anywhere}
 #record-status:not(:empty){padding:5px 8px}
 </style>
 </head>
@@ -61,9 +69,9 @@ __CAMERAS__
 <p id="status">connecting</p>
 <p id="err" role="alert"></p>
 <aside id="activity" aria-label="Movements">
-  <header><span>Movements · <span id="count">0 queued</span></span><button id="edit" disabled>edit queue</button></header>
+  <header><span><span id="count">0 queued</span> · <span id="marker" title="Motion timing estimated">now</span></span><button id="edit" disabled>edit queue</button></header>
+  <strong>History</strong><strong>Up next</strong>
   <section id="history" aria-label="History"></section>
-  <div id="marker" title="Sent to controller above · waiting below · motion timing estimated">now</div>
   <section id="waiting" aria-label="Queued actions"></section>
 </aside>
 <div id="recording">
