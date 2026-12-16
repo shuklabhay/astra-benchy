@@ -4,65 +4,30 @@
 <meta charset="utf-8">
 <title>a1 mini</title>
 <style>
-body{background:#fff;color:#000;font-family:"Times New Roman",Times,serif;font-size:16px;margin:8px}
-table{border-collapse:collapse}
-td{border:1px solid #000;padding:4px;vertical-align:top}
-#cams{width:100%;table-layout:fixed}
-video,img{display:block;width:100%;aspect-ratio:4/3;max-height:52vh;background:#000;object-fit:contain}
-button,select,input{font-family:inherit;font-size:16px;background:#fff;color:#000;border:1px solid #000;padding:2px 8px;margin:2px;border-radius:0}
-button:active{background:#000;color:#fff}
-button:disabled{color:#999;border-color:#999}
-input[type=range]{width:min(320px,40vw);padding:0;border:0;vertical-align:middle;accent-color:#000}
-input[type=number]{width:80px}
-nobr{white-space:nowrap}
-hr{border:0;border-top:1px solid #000}
-#err{font-weight:bold}
+body{font-family:"Times New Roman",Times,serif;font-size:18px;margin:8px;background:#fff;color:#000}
+button,input,select{font-family:inherit;font-size:18px}
+input{width:5em}
+#cams{display:flex;gap:8px}
+#cams>*{flex:1;min-width:0;aspect-ratio:4/3;max-height:55vh;background:#000;object-fit:contain}
+p{margin:10px 0}
 </style>
 </head>
 <body>
-<table id="cams">
-<tr>
-<td><img id="printer" src="/printer.mjpg" alt="printer"></td>
-<td><video id="phone" autoplay playsinline muted></video></td>
-</tr>
-</table>
-<select id="cam"></select>
-<hr>
-<table>
-<tr>
-<td>
-<select id="filament"></select>
-<button data-a="start_trial">start trial</button>
-<button data-a="end_trial">end trial</button>
-</td>
-</tr>
-<tr>
-<td>
-<nobr>x <input type="range" id="rx" min="-100" max="100" step="0.1" value="0"><input type="number" id="nx" min="-100" max="100" step="0.1" value="0"> mm</nobr><br>
-<nobr>y <input type="range" id="ry" min="-100" max="100" step="0.1" value="0"><input type="number" id="ny" min="-100" max="100" step="0.1" value="0"> mm</nobr><br>
-<nobr>z <input type="range" id="rz" min="-10" max="10" step="0.05" value="0"><input type="number" id="nz" min="-10" max="10" step="0.05" value="0"> mm</nobr><br>
-<button data-m="move" class="g">move</button>
-<button data-m="draw" class="g">draw</button>
-</td>
-</tr>
-<tr>
-<td>
-<button data-a="extrude" class="g">extrude</button>
-<button data-a="retract" class="g">retract</button>
-<button data-a="start_extrude" class="g">start extrude</button>
-<button data-a="stop_extrude">stop extrude</button>
-</td>
-</tr>
-</table>
-<hr>
-<tt id="status">-</tt> <span id="err"></span>
+<div id="cams"><img id="printer" alt="printer camera"><video id="phone" autoplay playsinline muted></video></div>
+<p><select id="filament"></select> <button data-a="start_trial" id="start">start trial</button> <button data-a="end_trial" id="end">end trial</button></p>
+<p>x <input id="dx" value="0" inputmode="decimal"> y <input id="dy" value="0" inputmode="decimal"> z <input id="dz" value="0" inputmode="decimal"> mm <button data-m="move" class="g">move</button> <button data-m="draw" class="g">draw</button></p>
+<p>e <input id="de" value="0" inputmode="decimal"> mm <button data-e class="g">extrude</button></p>
+<p id="status">connecting</p>
+<p id="err"></p>
 <script>
 const $ = id => document.getElementById(id);
+const num = id => Number($(id).value.trim() || 0);
 
 function act(name, args = {}) {
+  $('err').textContent = '';
   fetch('/action/' + name, {method: 'POST', body: JSON.stringify(args), keepalive: true})
-    .then(r => r.json()).then(j => $('err').textContent = j.ok ? '' : j.error)
-    .catch(() => $('err').textContent = 'server down');
+    .then(r => r.json()).then(j => $('err').textContent = j.ok ? '' : 'Error: ' + j.error)
+    .catch(() => $('err').textContent = 'Error: server down');
 }
 
 function bind(b, fn) {
@@ -71,29 +36,50 @@ function bind(b, fn) {
 }
 document.querySelectorAll('button[data-a]').forEach(b => bind(b, () => act(b.dataset.a)));
 document.querySelectorAll('button[data-m]').forEach(b => bind(b, () =>
-  act(b.dataset.m, {dx: +$('nx').value, dy: +$('ny').value, dz: +$('nz').value})));
-
-for (const a of 'xyz') {
-  $('r' + a).oninput = () => $('n' + a).value = $('r' + a).value;
-  $('n' + a).oninput = () => $('r' + a).value = $('n' + a).value;
-}
+  act(b.dataset.m, {dx: num('dx'), dy: num('dy'), dz: num('dz')})));
+bind(document.querySelector('button[data-e]'), () => act('extrude', {de: num('de')}));
 
 fetch('/filaments').then(r => r.json()).then(f => {
   for (const [k, v] of Object.entries(f)) $('filament').add(new Option(v, k));
   $('filament').onchange = () => act('filament', {id: $('filament').value});
 });
 
-const t = v => v == null ? '?' : Math.round(v);
+const deg = (now, target) => `${now == null ? '?' : Math.round(now)} °C` + (target ? ` → ${Math.round(target)} °C` : '');
 const es = new EventSource('/events');
 es.onmessage = e => {
   const s = JSON.parse(e.data);
-  const p = s.pos ? s.pos.map(v => v.toFixed(2)).join(' ') : '? ? ?';
-  $('status').textContent =
-    `${s.connected ? 'online' : 'offline'} | trial ${s.trial} | nozzle ${t(s.nozzle)}/${t(s.nozzle_target)} | bed ${t(s.bed)}/${t(s.bed_target)} | xyz ${p} | layer ${s.layer} | fan ${s.fan}%${s.extruding ? ' | extruding' : ''}`;
+  const pos = s.pos ? `x ${s.pos[0].toFixed(2)} y ${s.pos[1].toFixed(2)} z ${s.pos[2].toFixed(2)}` : 'x ? y ? z ?';
+  $('status').textContent = [
+    s.connected ? 'online' : 'offline',
+    `trial ${s.trial}`,
+    `nozzle ${deg(s.nozzle, s.nozzle_target)}`,
+    `bed ${deg(s.bed, s.bed_target)}`,
+    pos,
+    `layer ${s.layer}`,
+    `fan ${s.fan}%`,
+  ].join(' · ');
   document.querySelectorAll('.g').forEach(b => b.disabled = s.trial !== 'ready');
+  $('start').disabled = s.trial !== 'idle' && s.trial !== 'error';
+  $('end').disabled = s.trial === 'idle';
   $('filament').disabled = s.trial !== 'idle';
 };
 es.onerror = () => $('status').textContent = 'server down';
+
+(async () => {
+  let fid = 0;
+  for (;;) {
+    try {
+      const r = await fetch('/frame?after=' + fid, {cache: 'no-store'});
+      if (r.status === 200) {
+        fid = +r.headers.get('X-Frame');
+        const url = URL.createObjectURL(await r.blob());
+        const old = $('printer').src;
+        $('printer').src = url;
+        if (old.startsWith('blob:')) URL.revokeObjectURL(old);
+      }
+    } catch { await new Promise(r => setTimeout(r, 500)); }
+  }
+})();
 
 async function startCam(id) {
   if ($('phone').srcObject) $('phone').srcObject.getTracks().forEach(t => t.stop());
@@ -102,10 +88,11 @@ async function startCam(id) {
 (async () => {
   await startCam();
   const cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
-  cams.forEach(c => $('cam').add(new Option(c.label || c.deviceId, c.deviceId)));
-  const iphone = cams.find(c => /iphone/i.test(c.label));
-  if (iphone) { $('cam').value = iphone.deviceId; await startCam(iphone.deviceId); }
-  $('cam').onchange = () => startCam($('cam').value);
+  const order = [cams.find(c => c.deviceId === localStorage.cam), cams.find(c => /iphone/i.test(c.label)),
+    cams.find(c => !/facetime|built-in|macbook|desk view/i.test(c.label))].filter(Boolean);
+  let i = order.length ? cams.indexOf(order[0]) : 0;
+  if (cams[i]) await startCam(cams[i].deviceId);
+  $('phone').onclick = () => { i = (i + 1) % cams.length; localStorage.cam = cams[i].deviceId; startCam(cams[i].deviceId); };
 })();
 </script>
 </body>
