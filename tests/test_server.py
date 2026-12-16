@@ -512,7 +512,7 @@ def test_hidden_recording(port, monkeypatch):
 
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         pytest.skip("Requires ffmpeg and ffprobe")
-    tmp = server.ROOT / "tmp_skydive-benchy"
+    tmp = server.ROOT / "tmp_astra-benchy"
     tmp.mkdir(exist_ok=True)
     with TemporaryDirectory(dir=tmp) as folder:
         root = Path(folder)
