@@ -21,6 +21,8 @@ uv run server.py
 
 Open http://127.0.0.1:8000 in Chrome or Safari and allow the camera so the iPhone (Continuity Camera) is picked up.
 
+Optionally set `BAMBU_CAMERA_NAME` in `.env` to the full external camera label without surrounding quotes. Restart the server and reload the page. If the name is blank or unavailable, the page tries the saved camera, an iPhone, then the first external camera.
+
 Offline, with no printer:
 
 ```bash

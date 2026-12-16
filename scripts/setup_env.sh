@@ -27,11 +27,14 @@ ip=$(ask "Printer IP address (Settings > WLAN on the printer):" "$(current BAMBU
 serial=$(ask "Printer serial number:" "$(current BAMBU_SERIAL)" "shown")
 code=$(ask "LAN access code (8 characters):" "" "hidden")
 
+camera=$(current BAMBU_CAMERA_NAME)
+
 umask 077
 {
   printf 'BAMBU_PRINTER_IP=%s\n' "$ip"
   printf 'BAMBU_SERIAL=%s\n' "$serial"
   printf 'BAMBU_ACCESS_CODE=%s\n' "$code"
+  printf 'BAMBU_CAMERA_NAME=%s\n' "$camera"
 } > .env
 chmod 600 .env
 
