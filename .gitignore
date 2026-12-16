@@ -21,3 +21,7 @@ logs/
 .vscode/
 
 tmp_*/
+
+/Bambu *.mp4
+/iPhone *.mp4
+/iPhone *.webm

@@ -624,7 +624,7 @@ if __name__ == "__main__" and not MOCK:
 printer = Printer()
 SHOW_CAMERA_FEED = ENV.get("BAMBU_SHOW_CAMERA_FEED", "true").lower() in ("true", "1")
 camera = Camera() if SHOW_CAMERA_FEED else None
-recorder = Recorder(ROOT / "tmp_llm-benchy" / "recordings", Path.home() / "Downloads" / "LLM Benchy")
+recorder = Recorder(ROOT / "tmp_llm-benchy" / "recordings", Path.home() / "Downloads" / "llm-benchy")
 
 
 def render_index(camera_name, show_camera=SHOW_CAMERA_FEED):
