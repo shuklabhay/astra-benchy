@@ -27,7 +27,7 @@ Optionally set `BAMBU_CAMERA_NAME` in `.env` to the full external camera label w
 
 ## Shared controls
 
-You can draft movements at any time and queue them during an active trial. Up to 16 actions can wait in this tab during warmup, reheating or another move. Queue the indicated positive extrusion before the first Draw. The Movements panel shows the last 150 entries above the line and upcoming actions below. Sent means the controller accepted the request. The page estimates motion time from distance and feed rate, so check the camera for physical completion.
+You can draft movements at any time and queue them during an active trial. Up to 16 actions can wait in this tab during warmup, reheating or another move. Queue the indicated positive extrusion before the first Draw. The Movements panel shows the last 150 entries alongside upcoming actions, with the latest history and next move at the top. Sent means the controller accepted the request. The page estimates motion time from distance and feed rate, so check the camera for physical completion.
 
 In Batch, type or paste one relative movement per line. Separate values with spaces or tabs. Use `move X Y Z`, `draw X Y Z` or `extrude E` in millimeters. Queue batch checks every line and available space before adding any movements. The controller still checks each movement as it runs. Edit queue pulls all unsent movements into an empty editor. Delete or change lines and select Queue batch to resume. A movement already sent can still finish.
 
@@ -49,7 +49,7 @@ Click the red dot at the bottom right of the printer page to record both cameras
 
 Recordings require FFmpeg with libx264 on the server PATH and browser permission for the external camera. With previews hidden, the button activates both cameras for recording only. Neither preview appears and the image endpoints stay disabled.
 
-The server saves two silent videos directly in `~/Downloads`, named for the camera and local start and stop times, such as `Bambu 2026-12-15 19-32-01 to 2026-12-15 19-32-04.mp4`. The Bambu preview and recording share lens and color correction tuned to this A1 mini. The preview falls back to raw frames if FFmpeg is unavailable. The raw frame and MJPEG endpoints and the external camera remain unmodified. The external camera uses MP4 or WebM depending on the browser. Interrupted files may remain in `tmp_llm-benchy/recordings/`.
+The server saves two silent videos in `~/Downloads/LLM Benchy`, named for the camera and local start and stop times, such as `Bambu 2026-12-15 19-32-01 to 2026-12-15 19-32-04.mp4`. The Bambu preview and recording share lens and color correction tuned to this A1 mini. The preview falls back to raw frames if FFmpeg is unavailable. The raw frame and MJPEG endpoints and the external camera remain unmodified. The external camera uses MP4 or WebM depending on the browser. Interrupted files may remain in `tmp_llm-benchy/recordings/`.
 
 Offline, with no printer:
 

@@ -164,7 +164,7 @@ async function startRecording() {
     video.onstop = async () => {
       watching.abort();
       setRecording(true, true);
-      label.textContent = 'Saving to Downloads…';
+      label.textContent = 'Saving to LLM Benchy…';
       try {
         await uploads;
         await request('stop', '', token);
