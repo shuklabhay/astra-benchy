@@ -23,17 +23,18 @@ p{margin:10px 0}
 #status{white-space:pre-line;line-height:1.25;font-variant-numeric:tabular-nums}
 body{padding-bottom:40px}
 body:has(#cams.expanded) #activity{visibility:hidden}
-#activity{font-variant-numeric:tabular-nums}
-#activity header,#marker{display:flex;align-items:center;gap:8px}
-#activity header{margin-bottom:4px;flex-wrap:wrap}
-#clear{margin-left:auto}
+#activity{font-variant-numeric:tabular-nums;margin-top:24px}
+#activity::before{content:"";display:block;height:1px;background:#aaa;margin-bottom:12px}
+#marker{display:flex;align-items:center;gap:8px}
+#activity header{margin-bottom:4px}
+#clear{margin-right:auto;flex:none}
 #activity section{height:5em;line-height:1.25;overflow:auto;overflow-anchor:none;overflow-wrap:anywhere}
 #history{display:flex;flex-direction:column-reverse}
 #activity section>div{white-space:pre-wrap}
 #marker::before,#marker::after{content:"";height:1px;background:currentColor;flex:1}
 #marker{margin:3px 0}
 #err:empty{display:none}
-#recording{position:fixed;right:0;bottom:0;display:flex;align-items:center;gap:10px}
+#recording{position:fixed;left:0;right:0;bottom:0;padding:4px 0 4px 8px;background:white;display:flex;align-items:center;gap:10px}
 #record{width:28px;height:28px;padding:0;border:0;background:transparent;display:grid;place-items:center;cursor:pointer}
 #record::before{content:"";width:10px;height:10px;border-radius:50%;background:#dc2626}
 #record[aria-pressed="true"]::before{border-radius:1px}
@@ -50,11 +51,16 @@ __CAMERAS__
 <p id="status">connecting</p>
 <p id="err" role="alert"></p>
 <aside id="activity" aria-label="Action log">
-  <header>Action log · <span id="count">0 queued</span><button id="clear" disabled>clear queue</button></header>
+  <header>Action log · <span id="count">0 queued</span></header>
   <section id="history" aria-label="History"></section>
   <div id="marker" title="Sent to controller above · waiting below · motion timing estimated">now</div>
   <section id="waiting" aria-label="Queued actions"></section>
 </aside>
+<div id="recording">
+  <button id="clear" disabled>clear queue</button>
+  <span id="record-status" role="status"></span>
+  <button id="record" type="button" aria-label="Start recording both cameras" title="Start recording both cameras" aria-pressed="false"></button>
+</div>
 <script>
 const $ = id => document.getElementById(id);
 const num = id => Number($(id).value.trim() || 0);
@@ -137,10 +143,6 @@ document.addEventListener('visibilitychange', connect);
 window.addEventListener('pageshow', e => { if (e.persisted) connect(); });
 connect();
 </script>
-<div id="recording">
-  <span id="record-status" role="status"></span>
-  <button id="record" type="button" aria-label="Start recording both cameras" title="Start recording both cameras" aria-pressed="false"></button>
-</div>
 <script type="module" src="/recorder.js"></script>
 </body>
 </html>
