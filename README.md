@@ -27,6 +27,10 @@ Optionally set `BAMBU_CAMERA_NAME` in `.env` to the full external camera label w
 
 ## Shared controls
 
+X, Y, Z and E are disabled until the trial is ready. Start waits up to 12 seconds for the printer to confirm both initial heater targets before sending any motion. Warming to those temperatures takes longer. If confirmation fails the controller requests shutdown. End requests a fresh status report immediately and waits for both targets to read zero.
+
+If the page shows HMS 0500-0500-0001-0007, the printer reported an MQTT command verification failure. Live video and temperature readings can still work. Check LAN Only and Developer Mode on the printer and review the printer display. Start stays disabled while the printer reports this fault.
+
 Run one live server per checkout. A second launch reports the running controller URL. Opening the HTML file directly uses the default local server on port 8000. For a custom port open the URL printed by the server. Reload older pages once after upgrading.
 
 All pages connected to that server share the trial, commanded position, filament, heater targets, and recording status. Draft movement inputs stay local. Any page can end a trial or request a recording stop. Keep the page that started recording open so it can finish uploading the external video.
@@ -44,7 +48,7 @@ The server saves two silent videos directly in `~/Downloads`, named for the came
 Offline, with no printer:
 
 ```bash
-BAMBU_MOCK=1 uv run server.py
+BAMBU_MOCK=1 BAMBU_MOCK_HEAT=1 uv run server.py
 ```
 
 ## Tests
