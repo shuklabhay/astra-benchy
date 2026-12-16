@@ -26,6 +26,7 @@ ROOT = Path(__file__).parent
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("PORT", "8000"))
 MOCK = os.environ.get("BAMBU_MOCK") == "1"
+DEBUG_CONTINUE = os.environ.get("BAMBU_DEBUG_CONTINUE") == "1"
 
 LINE_W = 0.42
 FIRST_LINE_W = 0.5
@@ -44,6 +45,7 @@ PURGE_Z = 0.3
 PURGE_E = 15.0
 TRIAL_TIMEOUT_S = 900
 TARGET_TIMEOUT_S = 12
+ACK_GRACE_S = 2
 CONTROL_ERROR = "HMS 0500-0500-0001-0007 · MQTT command verification failed. Check LAN Only and Developer Mode on the printer."
 HEAT_GRACE_S = float(os.environ.get("BAMBU_HEAT_GRACE_S", "5"))
 HEAT_KEEPALIVE_S = float(os.environ.get("BAMBU_HEAT_KEEPALIVE_S", "60"))
@@ -132,7 +134,7 @@ class MockClient:
         self.on_message(self, None, type("M", (), {"payload": json.dumps({"print": report}).encode()}))
 
 
-def real_client(printer):
+def real_client(printer, observer=False):
     import paho.mqtt.client as mqtt
 
     c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
@@ -142,9 +144,16 @@ def real_client(printer):
     c.username_pw_set("bblp", CODE)
     c.tls_set_context(insecure_ctx())
     c.tls_insecure_set(True)
+    role = "observer" if observer else "controller"
+
+    def on_log(client, userdata, level, message):
+        if message.startswith("Received malformed packet:"):
+            logging.warning("MQTT %s: %.200s", role, message)
 
     def on_connect(client, userdata, flags, rc, props=None):
-        logging.info("MQTT connect: %s", rc)
+        logging.info("MQTT %s connect: %s", role, rc)
+        if rc.is_failure:
+            return
         sock = client.socket()
         if sock is not None:
             try:
@@ -152,9 +161,14 @@ def real_client(printer):
             except OSError:
                 pass
         client.subscribe(f"device/{SERIAL}/report")
-        printer.request_status()
+        if not observer:
+            with printer.cond:
+                printer.request_status()
 
     def on_disconnect(client, userdata, flags, rc, props=None):
+        if observer:
+            logging.warning("MQTT observer disconnected: %s", rc)
+            return
         age = time.monotonic() - printer.last_report if printer.last_report is not None else None
         logging.warning("MQTT disconnected: %s (broker disconnect=%s, sequence=%s, motion=%s, ack=%s, last report age=%s s)",
                         rc, flags.is_disconnect_packet_from_server, printer.seq, printer.motion_seq,
@@ -163,8 +177,10 @@ def real_client(printer):
             printer.connection_lost()
             printer.bump()
 
+    c.on_log = on_log
     c.on_connect = on_connect
     c.on_disconnect = on_disconnect
+    c.on_message = printer.on_observation if observer else printer.on_message
     return c
 
 
@@ -177,6 +193,9 @@ class Printer:
         self.motion_seq = None
         self.last_report = None
         self.motion_ack = False
+        self.ack_deadline = None
+        self.observer = None
+        self.observer_seen = False
         self.reconnect_until = None
         self.fresh_status = False
         self.filament = next(iter(FILAMENTS))
@@ -189,42 +208,58 @@ class Printer:
         self.retracted = START_RETRACT
         self.wipe_point = None
         self.layers = []
+        self.layer_offset = 0
+        self.restore = None
         self.fan = 0
         self.alock = threading.Lock()
         self.queue = MotionQueue(self, PARK)
         self.shutdown_reports = set()
         if MOCK:
             self.client = MockClient()
+            self.client.on_message = self.on_message
             self.state = {"nozzle_temper": 25.0, "nozzle_target_temper": 0, "bed_temper": 25.0,
                           "bed_target_temper": 0, "gcode_state": "IDLE"}
         else:
             self.client = real_client(self)
-        self.client.on_message = self.on_message
-        if not MOCK:
-            self.client.connect_async(IP, 8883, keepalive=30)
-            self.client.loop_start()
+            self.observer = real_client(self, observer=True)
+            for client in (self.client, self.observer):
+                client.connect_async(IP, 8883, keepalive=30)
+                client.loop_start()
 
     def request_status(self):
         self.publish({"pushing": {"command": "pushall", "version": 1, "push_target": 1}})
 
     def connection_lost(self):
         self.fresh_status = False
+        if self.restore:
+            self.unconfirmed_motion()
+            return
         if self.trial != "ready" or self.trial_error:
             if self.queue.running:
                 self.queue.abort("Disconnected · verify printer")
             return
-        if not self.motion_ack:
-            self.trial_error = "Disconnected with motion unconfirmed · verify printer"
-            self.queue.abort(self.trial_error)
-            return
+        now = time.monotonic()
+        if not self.motion_ack and self.ack_deadline is None:
+            if not self.motion_seq or not self.observer or not self.observer.is_connected():
+                self.unconfirmed_motion()
+                return
+            self.ack_deadline = now + ACK_GRACE_S
         if self.reconnect_until is None:
-            self.reconnect_until = time.monotonic() + 60
+            self.reconnect_until = now + 60
         self.queue.paused = True
-        self.progress = "Connection interrupted · waiting for fresh printer status"
+        self.progress = ("Connection interrupted · waiting for fresh printer status" if self.motion_ack
+                         else "Connection interrupted · checking movement acknowledgement")
         self.bump()
 
+    def unconfirmed_motion(self):
+        self.ack_deadline = None
+        self.trial_error = "Disconnected with motion unconfirmed · verify printer"
+        self.queue.abort(self.trial_error)
+
     def recovery_ready(self):
-        return (self.fresh_status and self.state.get("gcode_state") == "IDLE"
+        return (self.reconnect_until is not None and time.monotonic() < self.reconnect_until
+                and self.client.is_connected() and self.motion_ack and not self.trial_error
+                and self.fresh_status and self.state.get("gcode_state") == "IDLE"
                 and self.temps_ready() and self.targets_held() and not self.control_blocked()
                 and not self.state.get("print_error"))
 
@@ -237,37 +272,64 @@ class Printer:
             self.version += 1
             self.cond.notify_all()
 
-    def on_message(self, client, userdata, msg):
+    def on_observation(self, client, userdata, msg):
+        self.on_message(client, userdata, msg, observer=True)
+
+    def on_message(self, client, userdata, msg, observer=False):
+        if getattr(msg, "retain", False):
+            return
         try:
             data = json.loads(msg.payload)
         except ValueError:
             return
-        p = data.get("print")
+        p = data.get("print") if isinstance(data, dict) else None
         if isinstance(p, dict):
+            if observer and not self.observer_seen:
+                self.observer_seen = True
+                logging.info("MQTT observer receiving printer reports")
+            if observer and p.get("command") != "gcode_line":
+                return
             with self.cond:
-                self.last_report = time.monotonic()
+                now = time.monotonic()
+                if not observer:
+                    if "gcode_state" in p and "gcode_state" not in self.state:
+                        fields = sorted(k for k in p if "pos" in k or "axis" in k or k in ("x", "y", "z", "xyz"))
+                        logging.info("Printer position field candidates: %s", ", ".join(fields) or "none")
+                    self.last_report = now
                 current = self.queue.current
                 if self.motion_seq and p.get("command") == "gcode_line" and str(p.get("sequence_id")) == str(self.motion_seq):
                     result = str(p.get("result", "")).lower()
-                    if result == "success":
+                    if self.ack_deadline is not None and now >= self.ack_deadline:
+                        self.unconfirmed_motion()
+                    elif result == "success" and not self.trial_error:
+                        if self.ack_deadline is not None:
+                            logging.info("Recovered motion acknowledgement: sequence=%s, observer=%s", self.motion_seq, observer)
+                            self.ack_deadline = None
+                            self.progress = "Connection interrupted · waiting for fresh printer status"
+                            if self.fresh_status:
+                                self.fresh_status = False
+                                self.request_status()
                         self.motion_ack = True
                         if current and current["seq"] == self.motion_seq:
                             current["acknowledged"] = True
                     elif result in ("fail", "failed", "error"):
                         self.trial_error = "Printer rejected movement · verify position"
                         self.queue.abort(self.trial_error)
-                self.state.update(p)
+                elif observer:
+                    return
+                if not observer:
+                    self.state.update(p)
                 if self.reconnect_until is not None:
-                    if {"gcode_state", "nozzle_temper", "bed_temper", "nozzle_target_temper", "bed_target_temper"} <= p.keys():
+                    if not observer and {"gcode_state", "nozzle_temper", "bed_temper", "nozzle_target_temper", "bed_target_temper"} <= p.keys():
                         self.fresh_status = True
-                    if self.fresh_status:
+                    if self.fresh_status and self.motion_ack and not self.trial_error:
                         if self.recovery_ready():
                             self.progress = "Reconnected · verify position and print before Resume within 60 s"
                         else:
                             self.trial_error = "Printer state changed during disconnect · verify printer"
                 if self.control_blocked() and self.trial in ("heating", "ready", "reheating"):
                     self.trial_error = CONTROL_ERROR
-                if self.trial == "stopping":
+                if not observer and self.trial == "stopping":
                     self.shutdown_reports.update({"nozzle_target_temper", "bed_target_temper"}.intersection(p))
                     if len(self.shutdown_reports) == 2 and self.targets_off():
                         self.trial = "idle"
@@ -329,7 +391,9 @@ class Printer:
                 "recording": recorder.status(),
                 "queue": self.queue.status(),
                 "pos": [round(v, 2) for v in self.pos] if self.pos else None,
-                "layer": len([z for z in self.layers if self.pos and z <= self.pos[2] + 1e-6]),
+                "layer": self.layer_offset + len([z for z in self.layers if self.pos and z <= self.pos[2] + 1e-6]),
+                "debug_continue": DEBUG_CONTINUE,
+                "restore_step": self.restore["step"] if self.restore else None,
                 "fan": self.fan,
                 "retracted_mm": self.retracted if self.trial in ("ready", "reheating") else None,
                 "filament": f["name"],
@@ -369,17 +433,19 @@ class Printer:
         self.version += 1
         self.cond.notify_all()
 
-    def run_trial(self, tid):
+    def run_trial(self, tid, continuing=False):
         f = self.profile()
         heat = f"M104 S{f['nozzle']}\nM140 S{f['bed']}"
         started = time.monotonic()
         deadline = started + TRIAL_TIMEOUT_S
-        phase = "confirm"
+        phase = "restore" if continuing else "confirm"
         requested = False
         last_heat = 0.0
         with self.cond:
             while self.trial_id == tid and self.trial in ("heating", "ready", "reheating"):
                 now = time.monotonic()
+                if self.ack_deadline is not None and now >= self.ack_deadline:
+                    self.unconfirmed_motion()
                 if self.reconnect_until is not None and not self.trial_error:
                     if now < self.reconnect_until:
                         self.cond.wait(.25)
@@ -396,7 +462,38 @@ class Printer:
                 if self.trial_error:
                     self.end_trial()
                     return
-                if phase == "confirm":
+                if phase == "restore":
+                    if self.state.get("bed_target_temper") == f["bed"] and self.bed_ready():
+                        self.gcode(heat)
+                        phase = "release"
+                        self.set_trial("heating", "Heating nozzle in place")
+                    elif now - started > TARGET_TIMEOUT_S and self.state.get("bed_target_temper") != f["bed"]:
+                        self.trial_error = "Bed target unconfirmed"
+                elif phase == "release":
+                    if self.targets_held() and self.temps_ready():
+                        self.restore["step"] = "lift"
+                        self.set_trial("heating", "Ready for vertical lift only")
+                        phase = "verify"
+                        deadline = now + 90
+                elif phase == "verify":
+                    if not self.targets_held() or not self.temps_ready():
+                        self.trial_error = "Lost recovery temperature"
+                    elif not self.restore:
+                        phase = "held"
+                        last_heat = now
+                        self.set_trial("ready")
+                    elif self.restore["step"] in ("lifting", "aligning"):
+                        elapsed = now - self.restore["sent"]
+                        if elapsed > 10 and not self.motion_ack:
+                            self.unconfirmed_motion()
+                        elif self.motion_ack and elapsed > 4:
+                            if self.restore["step"] == "lifting":
+                                self.restore["step"] = "align"
+                                self.set_trial("heating", "Check both cameras for clearance and bed adhesion")
+                            else:
+                                self.restore["step"] = "confirm"
+                                self.set_trial("heating", "Verify XY alignment above the bed")
+                elif phase == "confirm":
                     if self.state.get("bed_target_temper") == f["bed"] and self.state.get("nozzle_target_temper") == 170:
                         self.prepare_trial()
                         phase = "bed"
@@ -445,7 +542,7 @@ class Printer:
 
     def fan_for(self, z):
         f = self.profile()
-        idx = len({round(lz, 3) for lz in self.layers if lz <= z + 1e-6})
+        idx = self.layer_offset + len({round(lz, 3) for lz in self.layers if lz <= z + 1e-6})
         return 0 if idx <= f["fan_off_first_layers"] else f["fan_max"]
 
     def move(self, args, draw):
@@ -494,6 +591,57 @@ class Printer:
         self.pos = t
         return math.hypot(xy, dz) / v
 
+    def continue_trial(self, args):
+        if (not DEBUG_CONTINUE or self.trial != "idle" or not self.targets_off()
+                or self.state.get("gcode_state") != "IDLE" or self.state.get("print_error")
+                or self.control_blocked() or self.last_report is None or time.monotonic() - self.last_report > 5):
+            raise ValueError("Need fresh idle printer status with heaters off")
+        try:
+            x, y, z, previous, lift, layer = map(float, str(args.get("checkpoint")).split())
+        except ValueError:
+            raise ValueError("Enter X Y Z previous-Z lift-Z layer")
+        if not (0 <= x <= 180 and 0 <= y <= 180 and 0.1 <= previous < z
+                and 0.0399 <= z - previous <= 0.4001 and z + 5 <= lift <= min(z + 25, 150)
+                and layer.is_integer() and 2 <= layer <= 3750):
+            raise ValueError("Check bounds, layer height and 5–25 mm clearance")
+        self.queue.reset()
+        self.trial_id += 1
+        self.trial_token = secrets.token_hex(16)
+        self.trial_error = ""
+        self.pos = None
+        self.motion_seq = None
+        self.motion_ack = False
+        self.wipe_point = None
+        self.retracted = 0
+        self.layers = [previous, z]
+        self.layer_offset = int(layer) - 2
+        self.restore = dict(step="heating", x=x, y=y, lift=lift)
+        self.gcode(f"M140 S{self.profile()['bed']}\nM104 S150")
+        self.set_trial("heating", "Reheating bed in place · no homing")
+        threading.Thread(target=self.run_trial, args=(self.trial_id, True), daemon=True).start()
+
+    def recovery_step(self, args):
+        r = self.restore
+        if (not r or self.trial_error or self.trial != "heating" or self.state.get("gcode_state") != "IDLE"
+                or self.state.get("print_error") or self.control_blocked() or not self.targets_held()
+                or not self.temps_ready() or time.monotonic() - self.last_report > 5
+                or args.get("trial_token") != self.trial_token or args.get("step") != r["step"]):
+            raise ValueError("Recovery unavailable")
+        if r["step"] == "lift":
+            self.motion_command(f"G90\nG1 Z{r['lift']:.3f} F300")
+            r.update(step="lifting", sent=time.monotonic())
+            self.set_trial("heating", "Lifting vertically · check cameras")
+        elif r["step"] == "align" and self.motion_ack:
+            self.motion_command(f"G90\nG1 X{r['x']:.3f} Y{r['y']:.3f} F1800")
+            r.update(step="aligning", sent=time.monotonic())
+            self.set_trial("heating", "Aligning at clearance height")
+        elif r["step"] == "confirm" and self.motion_ack:
+            self.pos = [r["x"], r["y"], r["lift"]]
+            self.restore = None
+            self.bump()
+        else:
+            raise ValueError("Wait for recovery check")
+
     def start_trial(self):
         if self.trial in ("heating", "ready", "reheating"):
             return
@@ -512,6 +660,7 @@ class Printer:
         self.retracted = START_RETRACT
         self.wipe_point = None
         self.layers = []
+        self.layer_offset = 0
         self.fan = 0
         self.gcode(f"M140 S{f['bed']}\nM104 S170\nM106 P1 S0")
         self.set_trial("heating", "Waiting for printer to confirm heater targets")
@@ -539,8 +688,10 @@ class Printer:
             self.trial_id += 1
             self.queue.reset()
             self.trial_token = None
+            self.restore = None
             recovering = self.reconnect_until is not None
             self.reconnect_until = None
+            self.ack_deadline = None
             self.motion_seq = None
             lines = ["M104 S0", "M140 S0", "M106 P1 S0"]
             if self.trial in ("ready", "reheating") and self.pos and not self.trial_error and not recovering:
@@ -593,6 +744,8 @@ class Printer:
             if "trial_token" in args and args["trial_token"] != self.trial_token:
                 raise ValueError("trial changed")
             if name in ("batch", "pause", "edit", "clear", "inspect", "return"):
+                if self.restore:
+                    raise ValueError("Complete recovery first")
                 if self.reconnect_until is not None:
                     if name != "pause" or args.get("paused") is not False:
                         raise ValueError("Verify printer before resuming")
@@ -629,6 +782,10 @@ class Printer:
             self.end_trial()
         elif name == "start_trial":
             self.start_trial()
+        elif name == "continue_trial":
+            self.continue_trial(args)
+        elif name == "recovery_step":
+            self.recovery_step(args)
         elif name == "filament":
             if self.trial != "idle":
                 raise ValueError("end trial first")

@@ -58,7 +58,7 @@ function updateQueue() {
   const s = lastStatus;
   const q = s?.queue;
   const connected = s?.connected && s.trial_token && !s.busy && !s.trial_error && !sending;
-  const active = connected && !s.recovering;
+  const active = connected && !s.recovering && !s.restore_step;
   const lines = draft();
   const limit = q ? windowSize(q) : lines.length;
   const bad = lines.slice(0,limit).findIndex(line => {

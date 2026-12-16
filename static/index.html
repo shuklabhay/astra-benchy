@@ -50,6 +50,11 @@ textarea{width:100%;flex:1;min-height:0;resize:none;white-space:pre;overflow:aut
 <body>
 __CAMERAS__
 <header id="trials"><select aria-label="Filament" id="filament"></select><button disabled data-a="start_trial" id="start">start trial</button><button disabled data-a="end_trial" id="end">end trial</button><button id="view-cameras" title="Click to zoom and drag to pan" hidden>View cameras</button></header>
+<div id="restore" hidden>
+  <label id="checkpoint-label">X Y Z previous-Z lift-Z layer <input id="checkpoint" size="26"></label>
+  <button id="continue" disabled>Continue trial</button>
+  <div id="restore-note">Debug · Requires retained origin, unmoved part and unretracted filament. Reheats in place.</div>
+</div>
 <main id="controls">
   <section class="panel">
     <label for="lines">Relative mm</label>
@@ -80,6 +85,9 @@ __CAMERAS__
 </footer>
 <script>
 const $ = id => document.getElementById(id);
+$('continue').onclick = () => lastStatus?.restore_step ?
+  act('recovery_step', {step:lastStatus.restore_step}) :
+  act('continue_trial', {checkpoint:$('checkpoint').value});
 
 __QUEUE__
 
@@ -100,6 +108,12 @@ function renderStatus(s) {
   received = performance.now();
   const locked = !s.connected || s.busy;
   const pending = s.trial === 'idle' && s.heaters_active && !locked;
+  const step = s.restore_step;
+  const label = {lift:'Lift Z only',align:'Clear · align XY',confirm:'Aligned · enable queue'}[step];
+  $('restore').hidden = !s.debug_continue || (s.trial !== 'idle' && !step);
+  $('checkpoint-label').hidden = $('restore-note').hidden = !!step;
+  $('continue').textContent = step ? label || 'Waiting…' : 'Continue trial';
+  $('continue').disabled = locked || s.control_blocked || s.state !== 'IDLE' || (step ? !label || !!s.trial_error : pending);
 
   $('status').textContent = [
     `${s.connected ? 'online' : 'offline'} · trial ${s.trial}${s.busy ? ' · printer busy' : pending ? ' · heaters still on' : ''}`,
@@ -125,7 +139,7 @@ function offline() {
   lastStatus = null;
   updateQueue();
   $('status').textContent = 'Reconnecting to printer controller…';
-  document.querySelectorAll('#start,#end,#filament').forEach(b => b.disabled = true);
+  document.querySelectorAll('#start,#end,#filament,#continue').forEach(b => b.disabled = true);
 }
 let events;
 let poll;
