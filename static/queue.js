@@ -5,6 +5,8 @@ let sending = false;
 let recent = [];
 let historyKey = '';
 
+const windowSize = q => Math.floor(q.maxSeconds / q.minSeconds);
+
 function draft() {
   return editor.value.split('\n').map(line => line.trim()).filter(Boolean);
 }
@@ -22,10 +24,7 @@ function updateBudget(force = false) {
   if (!q || (!force && !q.current)) return;
   const elapsed = Math.min(q.remaining, (performance.now() - received) / 1000);
   const seconds = Math.max(0, q.seconds - elapsed);
-  $('budget').max = q.limits[1];
-  $('budget').value = seconds;
-  $('count').textContent = q.pending.length + ' / ' + q.limits[2] + ' batches · ' +
-    seconds.toFixed(1) + ' / ' + q.limits[1] + ' s est.';
+  $('count').textContent = seconds ? seconds.toFixed(1) + ' / ' + q.maxSeconds + ' s queued (est.)' : '';
   if (q.current && q.estimated && lastStatus.pos) {
     const ratio = Math.max(0, q.remaining - elapsed) / q.current.duration;
     $('estimate').textContent = xyz(lastStatus.pos.map((v,i) => v + ratio * (q.current.start[i] - v)));
@@ -38,7 +37,7 @@ function history(q) {
   if (key === historyKey) return;
   historyKey = key;
   recent = batches.filter(b => b.kind === 'Batch');
-  $('recent').replaceChildren(new Option('Load history…', ''), ...recent.map(b =>
+  $('recent').replaceChildren(new Option('History…', ''), ...recent.map(b =>
     new Option('#' + b.id + ' · ' + b.lines.length + ' lines · ' + b.state, b.id)));
   $('history').replaceChildren(...batches.map(b => {
     const row = document.createElement('div');
@@ -60,7 +59,7 @@ function updateQueue() {
   const q = s?.queue;
   const active = s?.connected && s.trial_token && !s.busy && !s.trial_error && !sending;
   const lines = draft();
-  const limit = q?.limits[0] || 64;
+  const limit = q ? windowSize(q) : lines.length;
   const bad = lines.slice(0,limit).findIndex(line => {
     const [name,...args] = line.toLowerCase().split(/\s+/);
     const feed = name === 'extrude';
@@ -68,13 +67,13 @@ function updateQueue() {
       args.some(v => !/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(v) || Math.abs(Number(v)) > (feed ? 20 : 180));
   });
   $('batch-info').textContent = bad >= 0 ? 'Check movement ' + (bad+1) :
-    lines.length + ' lines · up to ' + limit + ' per batch';
+    lines.length ? lines.length + (lines.length === 1 ? ' line' : ' lines') : '';
   $('batch-info').classList.toggle('invalid',bad >= 0);
   if (q) history(q);
-  const available = active && !q.inspecting && q.pending.length < q.limits[2];
+  const available = active && !q.inspecting && q.seconds <= q.maxSeconds - q.minSeconds;
   const tail = q?.pending.at(-1);
   $('submit-batch').disabled = !available || !lines.length || bad >= 0;
-  $('submit-batch').textContent = lines.length > limit ? 'Queue next ' + limit : 'Queue batch';
+
   const latest = recent[0];
   $('repeat').disabled = !available || !latest || latest.id <= q.previousTrial ||
     ['Cancelled','Unconfirmed'].includes(latest.state);
@@ -84,7 +83,7 @@ function updateQueue() {
   $('inspect').disabled = !active || q.pending.length || q.current || q.paused || s.trial !== 'ready';
   $('inspect').textContent = q?.inspecting ? 'Return' : 'Inspect';
   $('pause').disabled = !active;
-  $('pause').textContent = q?.paused ? 'Resume queue' : 'Pause queue';
+  $('pause').textContent = q?.paused ? 'Resume' : 'Pause';
   $('clear').disabled = !active || !q.pending.some(b => b.index < b.lines.length);
   if (!q) {
     $('marker').textContent = 'Controller offline';
@@ -94,8 +93,8 @@ function updateQueue() {
   const message = c ? '#' + c.id + ' · ' + c.number + '/' + c.total + ' · ' +
     (c.acknowledged ? 'Acknowledged' : 'Dispatched') + ' · moving (est.)\n' + c.line :
     q.pending.length ? 'Waiting · ' + s.trial : q.history.length ?
-      '#' + q.history[0].id + ' · ' + q.history[0].state : 'Queue empty';
-  $('marker').textContent = (q.paused ? 'Paused · ' : '') + (q.error || message);
+      '#' + q.history[0].id + ' · ' + q.history[0].state : '';
+  $('marker').textContent = [q.paused && 'Paused', q.error || message].filter(Boolean).join(' · ');
   updateBudget(true);
 }
 
@@ -140,7 +139,7 @@ editor.onkeydown = e => {
     if (!e.repeat) $('submit-batch').click();
   }
 };
-$('submit-batch').onclick = () => act('batch', {lines:draft().slice(0,lastStatus.queue.limits[0]),partial:true});
+$('submit-batch').onclick = () => act('batch', {lines:draft().slice(0, windowSize(lastStatus.queue)),partial:true});
 $('repeat').onclick = () => act('batch', {lines:recent[0].lines});
 $('load').onclick = () => loadLines(recent[0].lines);
 $('recent').onchange = e => {

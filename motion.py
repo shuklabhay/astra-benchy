@@ -4,9 +4,8 @@ import threading
 import time
 from collections import deque
 
-MAX_LINES = 64
 MAX_SECONDS = 20
-MAX_BATCHES = 2
+MIN_SECONDS = 0.1
 
 
 def movement(line):
@@ -85,7 +84,7 @@ class MotionQueue:
             "current": dict(self.current) if self.current else None,
             "pending": [self.summary(b) for b in self.pending],
             "history": [self.summary(b) for b in self.history],
-            "previousTrial": self.previous_trial, "limits": [MAX_LINES, MAX_SECONDS, MAX_BATCHES]
+            "previousTrial": self.previous_trial, "maxSeconds": MAX_SECONDS, "minSeconds": MIN_SECONDS
         }
 
     def plan(self, lines, partial):
@@ -103,7 +102,7 @@ class MotionQueue:
         for i, line in enumerate(lines):
             before = model.pos
             try:
-                duration = max(.1, model.dispatch_motion(*movement(line)) or 0)
+                duration = max(MIN_SECONDS, model.dispatch_motion(*movement(line)) or 0)
             except ValueError as exc:
                 raise ValueError(f"Line {i+1} · {exc}") from exc
             if duration > budget + 1e-8:
@@ -116,9 +115,9 @@ class MotionQueue:
         return times, model.pos
 
     def submit(self, lines, partial=False, kind="Batch"):
-        if not self.active() or len(self.pending) >= MAX_BATCHES:
-            raise ValueError("Trial unavailable or queue full")
-        if not isinstance(lines, list) or not 1 <= len(lines) <= MAX_LINES or any(
+        if not self.active():
+            raise ValueError("Trial unavailable")
+        if not isinstance(lines, list) or not lines or any(
                 not isinstance(line, str) or len(line) > 128 for line in lines):
             raise ValueError("Invalid batch")
         times, end = self.plan(lines, partial)
@@ -218,7 +217,7 @@ class MotionQueue:
                     i = batch["index"]
                     start = p.pos
                     seq = p.seq
-                    duration = max(.1, p.dispatch_motion(*movement(batch["lines"][i])) or 0)
+                    duration = max(MIN_SECONDS, p.dispatch_motion(*movement(batch["lines"][i])) or 0)
                     batch["index"] += 1
                     batch["state"] = "Dispatched"
                     self.current = dict(id=batch["id"], number=i+1, start=start, duration=duration,

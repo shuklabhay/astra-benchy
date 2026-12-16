@@ -12,94 +12,69 @@ if (location.origin !== 'http://127.0.0.1:' + controllerPort) {
 </script>
 <style>
 *{box-sizing:border-box}
-body{--teal:#006858;--line:#c7d4d3;margin:0;background:#f2f6f5;color:#182b31;font:clamp(12px,1.7dvh,15px)/1.35 system-ui;height:100dvh;overflow:hidden;display:flex;flex-direction:column;gap:8px;padding:10px;font-variant-numeric:tabular-nums}
+body{margin:0;padding:8px;height:100dvh;overflow:hidden;display:flex;flex-direction:column;gap:6px;background:white;color:black;font:clamp(14px,2.5dvh,18px) "Times New Roman",Times,serif}
+button,select,textarea{font:inherit;min-width:0}
 p{margin:0}
-button,select,textarea{font:inherit;color:inherit;min-width:0}
-button,select{background:white;border:1px solid var(--line);border-radius:6px;min-height:2.25em;padding:4px 9px;font-weight:550;cursor:pointer}
-button:hover:enabled{border-color:var(--teal);background:#e4f7f1}
-button:disabled,select:disabled{opacity:.52;cursor:default}
-#submit-batch,#start{background:var(--teal);color:white;border-color:var(--teal)}
-#submit-batch:hover:enabled,#start:hover:enabled{background:#034b42}
-#end,#clear{color:#a12a24}
-#trials,#recording,#batch-footer,.row{display:flex;align-items:center;gap:6px}
-#trials b{font-size:1.1em;letter-spacing:-.03em;margin-right:auto}
-#cams{display:flex;gap:8px;flex:0 0 min(38dvh,28vw);min-height:0}
-.feed{flex:1;min-width:0;background:#10191c;border-radius:8px}
+#cams{display:flex;gap:8px;flex:0 0 min(34dvh,28vw);min-height:0}
+.feed{flex:1;min-width:0;background:black}
 #retry{position:absolute;inset:0;margin:auto;width:fit-content;height:fit-content}
-#controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;flex:1;min-height:0}
-.panel{display:flex;flex-direction:column;background:white;border:1px solid var(--line);border-radius:9px;padding:10px;gap:7px;min-height:0;min-width:0}
-label,strong{font-weight:650}
-textarea{width:100%;flex:1;min-height:0;border:1px solid var(--line);background:#fafcfb;border-radius:5px;padding:9px;resize:none;white-space:pre;overflow:auto;font:clamp(13px,1.7dvh,16px)/1.5 ui-monospace,monospace;tab-size:3}
-#batch-footer{justify-content:space-between;color:#506469;flex-wrap:wrap}
+#trials,#recording,.row{display:flex;align-items:center;gap:5px}
+#view-cameras,#record-status{margin-left:auto}
+#controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;flex:1;min-height:0}
+.panel{display:flex;flex-direction:column;gap:5px;min-height:0;min-width:0}
+textarea{width:100%;flex:1;min-height:0;resize:none;white-space:pre;overflow:auto;tab-size:3}
 #activity{overflow:auto;overscroll-behavior:contain}
-#actions{position:sticky;top:0;background:white;display:grid;grid-template-columns:1fr 1fr;gap:5px}
-#status{line-height:1.5;border-top:1px solid var(--line);padding-top:5px}
+#actions{position:sticky;top:0;background:white;display:grid;grid-template-columns:1fr 1fr;gap:4px}
 #status,#err,#prime,#marker{white-space:pre-line;overflow-wrap:anywhere}
 #err{max-height:4em;overflow:auto}
-#err,#prime,.invalid{color:#a12a24}
-#err:empty,#prime:empty{display:none}
-#count{color:var(--teal);font-weight:600}
-progress{width:100%;height:6px;flex:none;accent-color:var(--teal)}
-#marker{font-weight:600}
+#err,.invalid{color:#a00}
+#err:empty,#prime:empty,#batch-info:empty,#count:empty,#marker:empty{display:none}
 #recent{flex:1;width:0}
-#recording{flex:none}
-#record-status{margin-left:auto;overflow:auto;max-height:3em;text-align:right}
-#record-status a{color:var(--teal);margin-left:5px}
-#record{flex:none;width:32px;display:grid;place-items:center;padding:0}
-#record::before{content:"";width:13px;height:13px;border-radius:50%;background:#d93636}
-#record[aria-pressed=true]::before{border-radius:2px}
-#record[aria-pressed=true]{background:#ffe6e3}
-#record:disabled{cursor:wait}
-@media(max-width:680px),(max-height:710px){
- body{gap:5px;padding:6px;font-size:12px}
- #controls,#cams{gap:5px}
- button,select{padding:3px 5px;min-height:2.1em}
- .panel{padding:6px;gap:5px}
- #trials b{display:none}
- #filament{flex:1;width:0}
- #actions{gap:4px}
+#recording{border-top:1px solid #aaa;padding-top:4px}
+#record-status{overflow:auto;max-height:3em;text-align:right}
+#record-status a{margin-left:5px}
+#record{flex:none;width:28px;height:28px;padding:0;border:0;background:transparent;display:grid;place-items:center;cursor:pointer}
+#record::before{content:"";width:10px;height:10px;border-radius:50%;background:#dc2626}
+#record[aria-pressed=true]::before{border-radius:1px}
+#record:disabled{opacity:.55;cursor:wait}
+@media(max-width:540px){body{font-size:15px}#filament{max-width:30vw}}
+@media(max-width:425px),(max-height:525px){
+ body{font-size:14px;gap:4px;padding:4px}
+ #trials,.row{gap:2px}
+ button{padding-inline:3px}
+ #controls{gap:6px}
 }
-@media(max-height:525px){
- #cams:not(.expanded){flex-basis:21dvh}
- #activity{display:block}
- #activity>*{margin-bottom:4px}
-}
-@media(max-width:410px){
- body{font-size:11px}
- .row{flex-wrap:wrap}
- #recent{min-width:100%}
-}
+@media(max-height:525px){#cams:not(.expanded){flex-basis:21dvh}}
 </style>
 </head>
 <body>
-<header id="trials"><b>llm-benchy</b><select aria-label="Filament" id="filament"></select><button disabled data-a="start_trial" id="start">Start trial</button><button disabled data-a="end_trial" id="end">End trial</button><button id="view-cameras" hidden>View cameras · Zoom &amp; drag</button></header>
 __CAMERAS__
+<header id="trials"><select aria-label="Filament" id="filament"></select><button disabled data-a="start_trial" id="start">start trial</button><button disabled data-a="end_trial" id="end">end trial</button><button id="view-cameras" title="Click to zoom and drag to pan" hidden>View cameras</button></header>
 <main id="controls">
   <section class="panel">
-    <label for="lines">Batch editor · relative mm</label>
+    <label for="lines">Relative mm</label>
     <textarea id="lines" wrap="off" spellcheck="false" autocapitalize="off" placeholder="move X Y Z&#10;draw X Y Z&#10;extrude E" aria-describedby="batch-info"></textarea>
-    <div id="batch-footer"><span id="batch-info" role="status"></span><span>⌘ / Ctrl + Enter</span></div>
+    <span id="batch-info" role="status"></span>
     <div id="err" role="alert"></div>
   </section>
   <aside class="panel" id="activity" aria-label="Motion and status">
     <div id="actions">
-      <button id="submit-batch" disabled>Queue batch</button>
-      <button id="repeat" disabled>Repeat once</button>
+      <button id="submit-batch" title="Queue up to 20 seconds (⌘ / Ctrl + Enter)" disabled>Queue</button>
+      <button id="repeat" disabled>Repeat</button>
       <button id="load" disabled>Load last</button>
       <button id="inspect" disabled>Inspect</button>
     </div>
     <div id="marker" role="status">Connecting…</div>
     <div id="count"></div>
-    <progress id="budget" max="20" value="0" aria-label="Estimated motion budget"></progress>
-    <div class="row"><select id="recent" aria-label="Load batch from history"></select><button id="edit" disabled>Edit pending</button></div>
+    <div class="row"><select id="recent" aria-label="Load batch from history"></select><button id="edit" disabled>Edit</button></div>
     <div id="prime"></div>
-    <p id="status"></p><div>Estimated · <span id="estimate">—</span></div>
-    <details><summary>Movement history &amp; pending lines</summary><div id="history"></div></details>
+    <p id="status"></p><div id="estimate-row" hidden>Estimated · <span id="estimate">—</span></div>
+    <details><summary>Movements</summary><div id="history"></div></details>
   </aside>
 </main>
 <footer id="recording">
-  <button id="pause" disabled>Pause queue</button>
-  <button id="clear" disabled>Clear pending</button>
+  <button id="pause" disabled>Pause</button>
+  <button id="clear" disabled>Clear</button>
   <span id="record-status" role="status"></span>
   <button id="record" type="button" aria-label="Start recording both cameras" title="Start recording both cameras" aria-pressed="false"></button>
 </footer>
@@ -132,9 +107,10 @@ function renderStatus(s) {
     s.progress,
     `Layer ${s.layer} · fan ${s.fan}%`,
     `Nozzle ${temp(s.nozzle, s.nozzle_target)} · bed ${temp(s.bed, s.bed_target)}`,
-    'Commanded · ' + xyz(s.pos),
-    'Queue end · ' + xyz(s.queue.endpoint),
+    s.pos && 'Commanded · ' + xyz(s.pos),
+    s.queue.pending.length && 'Queue end · ' + xyz(s.queue.endpoint),
   ].filter(Boolean).join('\n');
+  $('estimate-row').hidden = !s.queue.current;
   $('estimate').textContent = xyz(s.queue.estimated);
   updateQueue();
   const prime = s.retracted_mm > 0;
