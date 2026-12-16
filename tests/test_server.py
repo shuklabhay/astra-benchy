@@ -1,5 +1,6 @@
 import http.client
 import json
+import math
 import os
 import socket
 import statistics
@@ -32,12 +33,12 @@ def port():
 @pytest.fixture(autouse=True)
 def reset():
     p = server.printer
-    p.extruding.clear()
-    p.homed = False
+    p.end_trial()
+    p.pos = None
     p.client.sent.clear()
-    p.client.inject({"nozzle_temper": 25.0, "gcode_state": "IDLE"})
+    p.client.inject({"nozzle_temper": 25.0, "bed_temper": 25.0, "gcode_state": "IDLE"})
     yield
-    p.extruding.clear()
+    p.end_trial()
 
 
 def post(conn, name, body=None):
@@ -61,6 +62,17 @@ def report(name, xs):
     return ms
 
 
+def make_ready(c):
+    assert post(c, "start_trial")[0] == 200
+    server.printer.client.inject({"nozzle_temper": 270.0, "bed_temper": 75.0})
+    for _ in range(100):
+        if server.printer.trial == "ready":
+            break
+        time.sleep(0.01)
+    assert server.printer.trial == "ready"
+    server.printer.client.sent.clear()
+
+
 def test_index_and_filaments(port):
     c = http.client.HTTPConnection("127.0.0.1", port)
     c.request("GET", "/")
@@ -72,74 +84,147 @@ def test_index_and_filaments(port):
     assert json.loads(c.getresponse().read()) == {"overture_petg": "Overture PETG"}
 
 
-def test_jog_requires_home(port):
+def test_profile_matches_bambu_preset():
+    f = server.FILAMENTS["overture_petg"]
+    assert (f["nozzle"], f["bed"], f["flow_ratio"], f["max_volumetric_speed"]) == (270, 75, 0.95, 9)
+
+
+def test_controls_locked_until_trial_ready(port):
     c = http.client.HTTPConnection("127.0.0.1", port)
-    assert post(c, "jog", {"axis": "X", "dir": 1, "step": 1}) == (400, {"ok": False, "error": "home first"})
+    for a in ("move", "draw", "extrude", "retract", "start_extrude"):
+        assert post(c, a, {"dx": 1}) == (400, {"ok": False, "error": "start trial first"})
     assert server.printer.client.sent == []
 
 
-def test_home_then_jog_gcode(port):
+def test_start_trial_heats_homes_parks_then_unlocks(port):
     c = http.client.HTTPConnection("127.0.0.1", port)
-    assert post(c, "home")[0] == 200
-    assert post(c, "jog", {"axis": "x", "dir": -1, "step": 10})[0] == 200
-    assert post(c, "jog", {"axis": "Z", "dir": 1, "step": 0.1})[0] == 200
-    assert sent_params() == ["G28\n", "G91\nG1 X-10 F6000\nG90\n", "G91\nG1 Z0.1 F1200\nG90\n"]
+    assert post(c, "start_trial")[0] == 200
+    params = sent_params()
+    assert params[0] == "M140 S75\nM104 S170\nM106 P1 S0\nG28\n"
+    assert params[1] == server.WIPE + "\n"
+    assert params[2] == "G28\nG29.2 S1\nG90\nM83\nG1 Z10 F1200\nG1 X90 Y90 F6000\nM104 S270\n"
+    assert not any(" E" in l and "E-" not in l for p in params for l in p.splitlines())
+    assert server.printer.trial == "heating"
+    assert post(c, "move", {"dx": 1}) == (400, {"ok": False, "error": "trial heating"})
+    server.printer.client.inject({"nozzle_temper": 262.0, "bed_temper": 75.0})
+    time.sleep(0.05)
+    assert server.printer.trial == "heating"
+    t0 = time.perf_counter()
+    server.printer.client.inject({"nozzle_temper": 266.0})
+    while server.printer.trial != "ready":
+        time.sleep(0.0005)
+    print(f"\nheated -> unlocked: {(time.perf_counter() - t0) * 1000:.3f}ms")
+    assert time.perf_counter() - t0 < 0.05
+    assert post(c, "start_trial")[0] == 200
+    assert len(server.printer.client.sent) == 3
 
 
-@pytest.mark.parametrize("body", [
-    {"axis": "E", "dir": 1, "step": 1},
-    {"axis": "X", "dir": 1, "step": 50},
-    {"axis": "X", "dir": 1, "step": "abc"},
-    {"axis": "X", "dir": "x", "step": 1},
-    {},
-])
-def test_jog_rejects_bad_input(port, body):
+def test_end_trial_cools_lifts_presents(port):
     c = http.client.HTTPConnection("127.0.0.1", port)
-    post(c, "home")
+    make_ready(c)
+    assert post(c, "end_trial")[0] == 200
+    assert sent_params() == ["M104 S0\nM140 S0\nM106 P1 S0\nG90\nG1 Z20.000 F1200\nG1 Y170 F6000\n"]
+    assert server.printer.trial == "idle"
+
+
+def test_move_combines_axes_and_tracks_position(port):
+    c = http.client.HTTPConnection("127.0.0.1", port)
+    make_ready(c)
+    assert post(c, "move", {"dx": 10, "dy": -5.5, "dz": -9.8})[0] == 200
+    assert post(c, "move", {"dz": 1})[0] == 200
+    assert sent_params() == ["G90\nG1 X100.000 Y84.500 Z0.200 F6000\n", "G90\nG1 X100.000 Y84.500 Z1.200 F1200\n"]
+    assert server.printer.status()["pos"] == [100.0, 84.5, 1.2]
+
+
+def test_move_clamped_to_bed(port):
+    c = http.client.HTTPConnection("127.0.0.1", port)
+    make_ready(c)
+    post(c, "move", {"dx": 150, "dy": -150, "dz": -50})
+    assert server.printer.pos == [180.0, 0.0, 0.1]
+
+
+def test_draw_extrudes_for_line_length(port):
+    c = http.client.HTTPConnection("127.0.0.1", port)
+    make_ready(c)
+    post(c, "move", {"dz": -9.8})
     server.printer.client.sent.clear()
-    assert post(c, "jog", body)[0] == 400
+    assert post(c, "draw", {"dx": 20})[0] == 200
+    e = 20 * 0.42 * 0.2 / (math.pi * 0.875 ** 2) * 0.95
+    assert sent_params() == [f"G90\nM83\nG1 X110.000 Y90.000 Z0.200 E{e:.5f} F1800\n"]
+
+
+def test_draw_layer_height_and_fan(port):
+    c = http.client.HTTPConnection("127.0.0.1", port)
+    make_ready(c)
+    post(c, "move", {"dz": -9.8})
+    fans = []
+    for layer in range(5):
+        server.printer.client.sent.clear()
+        post(c, "draw", {"dx": 10 if layer % 2 == 0 else -10})
+        fans.append(server.printer.fan)
+        p = sent_params()[0]
+        e = float(p.split(" E")[1].split()[0])
+        assert abs(e - 10 * 0.42 * 0.2 / (math.pi * 0.875 ** 2) * 0.95) < 1e-4
+        post(c, "move", {"dz": 0.2})
+    assert fans == [0, 0, 0, 40, 40]
+    assert server.printer.status()["layer"] == 5
+
+
+def test_draw_speed_capped_by_volumetric(port, monkeypatch):
+    monkeypatch.setattr(server, "DRAW_V", 100.0)
+    c = http.client.HTTPConnection("127.0.0.1", port)
+    make_ready(c)
+    post(c, "move", {"dz": -9.6})
+    server.printer.client.sent.clear()
+    post(c, "draw", {"dx": 10})
+    assert sent_params()[0].endswith("F3214\n")
+
+
+@pytest.mark.parametrize("body", [{"dx": "abc"}, {"dx": float("nan")}, {"dy": 1e9}, {"dz": [1]}])
+def test_move_rejects_bad_input(port, body):
+    c = http.client.HTTPConnection("127.0.0.1", port)
+    make_ready(c)
+    c.request("POST", "/action/move", body=json.dumps(body))
+    r = c.getresponse()
+    assert r.status == 400 and not json.loads(r.read())["ok"]
+    assert server.printer.client.sent == []
+
+
+def test_zero_move_sends_nothing(port):
+    c = http.client.HTTPConnection("127.0.0.1", port)
+    make_ready(c)
+    assert post(c, "move", {})[0] == 200
     assert server.printer.client.sent == []
 
 
 def test_bad_json_and_unknown(port):
     c = http.client.HTTPConnection("127.0.0.1", port)
-    c.request("POST", "/action/home", body=b"{not json")
+    c.request("POST", "/action/start_trial", body=b"{not json")
     r = c.getresponse()
     assert r.status == 400 and not json.loads(r.read())["ok"]
     assert post(c, "set_temp", {"s": 300})[0] == 400
+    assert post(c, "home")[0] == 400
     assert post(c, "filament", {"id": "pla"})[0] == 400
     assert server.printer.client.sent == []
 
 
-def test_heat_uses_profile_only(port):
+def test_extrude_and_retract(port):
     c = http.client.HTTPConnection("127.0.0.1", port)
-    assert post(c, "heat", {"nozzle": 300, "bed": 120})[0] == 200
-    assert sent_params() == ["M104 S240\nM140 S70\n"]
-
-
-def test_cold_extrude_blocked(port):
-    c = http.client.HTTPConnection("127.0.0.1", port)
-    for a in ("extrude", "retract", "start_extrude"):
-        assert post(c, a) == (400, {"ok": False, "error": "nozzle cold"})
-    assert server.printer.client.sent == []
-
-
-def test_hot_extrude_and_retract(port):
-    server.printer.client.inject({"nozzle_temper": 240.0})
-    c = http.client.HTTPConnection("127.0.0.1", port)
+    make_ready(c)
     assert post(c, "extrude")[0] == 200
     assert post(c, "retract")[0] == 200
     assert sent_params() == ["M83\nG1 E5 F150\n", "M83\nG1 E-5 F150\n"]
 
 
 def test_continuous_extrude_stops_fast(port):
-    server.printer.client.inject({"nozzle_temper": 240.0})
     c = http.client.HTTPConnection("127.0.0.1", port)
+    make_ready(c)
     assert post(c, "start_extrude")[0] == 200
     time.sleep(0.9)
     t0 = time.perf_counter()
     assert post(c, "stop_extrude")[0] == 200
     stop_dt = time.perf_counter() - t0
+    time.sleep(0.05)
     n = len(server.printer.client.sent)
     time.sleep(0.6)
     assert len(server.printer.client.sent) == n
@@ -149,30 +234,28 @@ def test_continuous_extrude_stops_fast(port):
 
 
 def test_continuous_extrude_stops_when_cooling(port):
-    server.printer.client.inject({"nozzle_temper": 240.0})
     c = http.client.HTTPConnection("127.0.0.1", port)
+    make_ready(c)
     post(c, "start_extrude")
     server.printer.client.inject({"nozzle_temper": 150.0})
     time.sleep(0.5)
     assert not server.printer.extruding.is_set()
 
 
-def test_busy_printing_locks_motion(port):
+def test_trial_refused_while_printing_file(port):
     server.printer.client.inject({"gcode_state": "RUNNING"})
     c = http.client.HTTPConnection("127.0.0.1", port)
-    for a in ("home", "heat", "cool", "extrude"):
-        assert post(c, a) == (400, {"ok": False, "error": "printing"})
-    assert post(c, "pause")[0] == 200
-    assert json.loads(server.printer.client.sent[0][2])["print"]["command"] == "pause"
+    assert post(c, "start_trial") == (400, {"ok": False, "error": "printer busy"})
+    assert server.printer.client.sent == []
 
 
 def test_action_latency(port):
     c = http.client.HTTPConnection("127.0.0.1", port)
-    post(c, "home")
+    make_ready(c)
     rtt, to_mqtt = [], []
     for i in range(2000):
         t0 = time.perf_counter()
-        post(c, "jog", {"axis": "XYZ"[i % 3], "dir": 1 if i % 2 else -1, "step": 1})
+        post(c, "draw" if i % 2 else "move", {"dx": 1 if i % 4 < 2 else -1, "dy": 0.5 if i % 4 < 2 else -0.5})
         t1 = time.perf_counter()
         rtt.append(t1 - t0)
         to_mqtt.append(server.printer.client.sent[-1][0] - t0)
@@ -183,7 +266,7 @@ def test_action_latency(port):
 
 def test_keepalive_reuses_socket(port):
     c = http.client.HTTPConnection("127.0.0.1", port)
-    post(c, "home")
+    post(c, "stop_extrude")
     s = c.sock
     for _ in range(20):
         post(c, "stop_extrude")
@@ -191,16 +274,16 @@ def test_keepalive_reuses_socket(port):
 
 
 def test_concurrent_clicks(port):
-    post(http.client.HTTPConnection("127.0.0.1", port), "home")
-    server.printer.client.sent.clear()
+    make_ready(http.client.HTTPConnection("127.0.0.1", port))
     errs = []
 
     def worker():
         c = http.client.HTTPConnection("127.0.0.1", port)
         for _ in range(100):
-            if post(c, "jog", {"axis": "X", "dir": 1, "step": 0.1})[0] != 200:
+            if post(c, "move", {"dx": 0.1})[0] != 200:
                 errs.append(1)
 
+    x0 = server.printer.pos[0]
     ts = [threading.Thread(target=worker) for _ in range(8)]
     t0 = time.perf_counter()
     [t.start() for t in ts]
@@ -208,6 +291,7 @@ def test_concurrent_clicks(port):
     dt = time.perf_counter() - t0
     print(f"\n800 concurrent jogs over 8 conns: {dt*1000:.1f}ms ({800/dt:.0f}/s)")
     assert not errs and len(server.printer.client.sent) == 800
+    assert abs(server.printer.pos[0] - x0 - 80) < 1e-6
 
 
 def read_sse(sock_file):

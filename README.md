@@ -35,6 +35,13 @@ uv run pytest -q -s
 
 Prints latency for each hop: click to response, click to MQTT publish, paho to socket, printer report to page, camera frame to page.
 
+## Trial flow
+
+1. **start trial**: heat bed to profile and nozzle to 170, home, run Bambu's own A1 mini nozzle wipe (`gcode/a1mini_wipe_nozzle.gcode`, taken from Bambu Studio's start G-code, no extrusion), re-home, turn on the stored bed mesh, park at X90 Y90 Z10, heat nozzle to profile. Controls unlock once nozzle and bed are within 5 / 2 degrees of the profile.
+2. **move**: relative x/y/z travel by the slider/number values, all axes at once, clamped to the 180 x 180 bed.
+3. **draw**: the same move while extruding the right amount for a 0.42 mm line at the current layer height, with the profile's flow ratio and max volumetric speed. Part fan stays off for the first 3 layers, then goes to the profile's max.
+4. **end trial**: heaters and fan off, lift 10 mm, bring the bed forward.
+
 ## Guard rails
 
-The page can only jog (0.1 / 1 / 10 mm), home, extrude/retract 5 mm, run a continuous extrude (stops after 60 s or when the nozzle cools), heat or cool to the filament profile, and pause/resume/stop. Temperatures come only from the profile in `server.py` (Overture PETG: 240 / 70). Jogging needs a home first, extruding needs the nozzle at 220 or hotter, and motion is refused while a print is running.
+Temperatures come only from `profiles/overture_petg.json` (copied from the Bambu Studio preset: 270 nozzle, 75 textured PEI bed, set `BAMBU_PLATE=smooth_pei` for 70). Nothing moves or extrudes until the trial is ready, extruding needs at least 220, and a trial will not start while the printer is running a print job.

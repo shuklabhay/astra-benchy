@@ -2,6 +2,6 @@
   "version": "0.0.1",
   "configurations": [
     {"name": "control", "runtimeExecutable": "uv", "runtimeArgs": ["run", "server.py"], "port": 8000},
-    {"name": "control-mock", "runtimeExecutable": "uv", "runtimeArgs": ["run", "server.py"], "port": 8001, "env": {"BAMBU_MOCK": "1", "PORT": "8001"}}
+    {"name": "control-mock", "runtimeExecutable": "uv", "runtimeArgs": ["run", "server.py"], "port": 8001, "env": {"BAMBU_MOCK": "1", "BAMBU_MOCK_HEAT": "1", "PORT": "8001"}}
   ]
 }

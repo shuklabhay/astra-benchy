@@ -7,56 +7,50 @@
 body{background:#fff;color:#000;font-family:"Times New Roman",Times,serif;font-size:16px;margin:8px}
 table{border-collapse:collapse}
 td{border:1px solid #000;padding:4px;vertical-align:top}
-video,img{display:block;width:480px;height:360px;background:#000;object-fit:contain}
-button,select{font-family:inherit;font-size:16px;background:#fff;color:#000;border:1px solid #000;padding:2px 8px;margin:2px;border-radius:0}
+#cams{width:100%;table-layout:fixed}
+video,img{display:block;width:100%;aspect-ratio:4/3;max-height:52vh;background:#000;object-fit:contain}
+button,select,input{font-family:inherit;font-size:16px;background:#fff;color:#000;border:1px solid #000;padding:2px 8px;margin:2px;border-radius:0}
 button:active{background:#000;color:#fff}
+button:disabled{color:#999;border-color:#999}
+input[type=range]{width:min(320px,40vw);padding:0;border:0;vertical-align:middle;accent-color:#000}
+input[type=number]{width:80px}
+nobr{white-space:nowrap}
 hr{border:0;border-top:1px solid #000}
-#err{color:#000;font-weight:bold}
+#err{font-weight:bold}
 </style>
 </head>
 <body>
-<table>
+<table id="cams">
 <tr>
 <td><img id="printer" src="/printer.mjpg" alt="printer"></td>
-<td><video id="phone" autoplay playsinline muted></video><select id="cam"></select></td>
+<td><video id="phone" autoplay playsinline muted></video></td>
 </tr>
 </table>
+<select id="cam"></select>
 <hr>
 <table>
 <tr>
 <td>
 <select id="filament"></select>
-<button data-a="heat">heat</button>
-<button data-a="cool">cool</button>
+<button data-a="start_trial">start trial</button>
+<button data-a="end_trial">end trial</button>
 </td>
 </tr>
 <tr>
 <td>
-<button data-a="home">home</button>
-step
-<select id="step"><option>0.1</option><option selected>1</option><option>10</option></select>
-<br>
-<button data-axis="X" data-dir="-1">x-</button>
-<button data-axis="X" data-dir="1">x+</button>
-<button data-axis="Y" data-dir="-1">y-</button>
-<button data-axis="Y" data-dir="1">y+</button>
-<button data-axis="Z" data-dir="-1">z-</button>
-<button data-axis="Z" data-dir="1">z+</button>
+<nobr>x <input type="range" id="rx" min="-100" max="100" step="0.1" value="0"><input type="number" id="nx" min="-100" max="100" step="0.1" value="0"> mm</nobr><br>
+<nobr>y <input type="range" id="ry" min="-100" max="100" step="0.1" value="0"><input type="number" id="ny" min="-100" max="100" step="0.1" value="0"> mm</nobr><br>
+<nobr>z <input type="range" id="rz" min="-10" max="10" step="0.05" value="0"><input type="number" id="nz" min="-10" max="10" step="0.05" value="0"> mm</nobr><br>
+<button data-m="move" class="g">move</button>
+<button data-m="draw" class="g">draw</button>
 </td>
 </tr>
 <tr>
 <td>
-<button data-a="extrude">extrude</button>
-<button data-a="retract">retract</button>
-<button data-a="start_extrude">start extrude</button>
+<button data-a="extrude" class="g">extrude</button>
+<button data-a="retract" class="g">retract</button>
+<button data-a="start_extrude" class="g">start extrude</button>
 <button data-a="stop_extrude">stop extrude</button>
-</td>
-</tr>
-<tr>
-<td>
-<button data-a="pause">pause</button>
-<button data-a="resume">resume</button>
-<button data-a="stop">stop</button>
 </td>
 </tr>
 </table>
@@ -72,12 +66,17 @@ function act(name, args = {}) {
 }
 
 function bind(b, fn) {
-  b.addEventListener('pointerdown', e => { if (e.button === 0) fn(); });
+  b.addEventListener('pointerdown', e => { if (e.button === 0 && !b.disabled) fn(); });
   b.addEventListener('click', e => { if (e.detail === 0) fn(); });
 }
 document.querySelectorAll('button[data-a]').forEach(b => bind(b, () => act(b.dataset.a)));
-document.querySelectorAll('button[data-axis]').forEach(b => bind(b, () =>
-  act('jog', {axis: b.dataset.axis, dir: +b.dataset.dir, step: +$('step').value})));
+document.querySelectorAll('button[data-m]').forEach(b => bind(b, () =>
+  act(b.dataset.m, {dx: +$('nx').value, dy: +$('ny').value, dz: +$('nz').value})));
+
+for (const a of 'xyz') {
+  $('r' + a).oninput = () => $('n' + a).value = $('r' + a).value;
+  $('n' + a).oninput = () => $('r' + a).value = $('n' + a).value;
+}
 
 fetch('/filaments').then(r => r.json()).then(f => {
   for (const [k, v] of Object.entries(f)) $('filament').add(new Option(v, k));
@@ -88,8 +87,11 @@ const t = v => v == null ? '?' : Math.round(v);
 const es = new EventSource('/events');
 es.onmessage = e => {
   const s = JSON.parse(e.data);
+  const p = s.pos ? s.pos.map(v => v.toFixed(2)).join(' ') : '? ? ?';
   $('status').textContent =
-    `${s.connected ? 'online' : 'offline'} | ${s.state || '-'} | nozzle ${t(s.nozzle)}/${t(s.nozzle_target)} | bed ${t(s.bed)}/${t(s.bed_target)} | ${s.homed ? 'homed' : 'not homed'}${s.extruding ? ' | extruding' : ''}`;
+    `${s.connected ? 'online' : 'offline'} | trial ${s.trial} | nozzle ${t(s.nozzle)}/${t(s.nozzle_target)} | bed ${t(s.bed)}/${t(s.bed_target)} | xyz ${p} | layer ${s.layer} | fan ${s.fan}%${s.extruding ? ' | extruding' : ''}`;
+  document.querySelectorAll('.g').forEach(b => b.disabled = s.trial !== 'ready');
+  $('filament').disabled = s.trial !== 'idle';
 };
 es.onerror = () => $('status').textContent = 'server down';
 
