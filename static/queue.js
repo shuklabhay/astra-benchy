@@ -37,9 +37,6 @@ function active(s) {
 
 function updateQueue() {
   updateBatch();
-  const full = waiting.length >= capacity;
-  const enabled = active(lastStatus) && !full;
-  document.querySelectorAll('.g').forEach(b => b.disabled = !enabled);
   $('clear').disabled = !waiting.length;
   $('count').textContent = waiting.length + ' / ' + capacity + ' queued';
   $('marker').textContent = sending ? 'sending' : pacing ? 'in motion (est.)' :
@@ -116,14 +113,6 @@ async function act(name, args = {}) {
 $('clear').onclick = clearQueue;
 window.addEventListener('pagehide', clearQueue);
 
-function showBatch(open) {
-  $('single').hidden = open;
-  $('batch').hidden = !open;
-  $('single-mode').setAttribute('aria-pressed', String(!open));
-  $('batch-mode').setAttribute('aria-pressed', String(open));
-  if (open) $('lines').focus();
-}
-
 function parseBatch(text) {
   const actions = [];
   for (const [index, line] of text.split('\n').entries()) {
@@ -169,8 +158,6 @@ function updateBatch() {
   }
 }
 
-$('single-mode').onclick = () => showBatch(false);
-$('batch-mode').onclick = () => showBatch(true);
 $('lines').oninput = updateBatch;
 $('submit-batch').onclick = () => {
   const actions = updateBatch();
@@ -185,5 +172,5 @@ $('edit').onclick = () => {
     return [name, ...Object.values(args)].join(' ');
   }).join('\n');
   updateQueue();
-  showBatch(true);
+  $('lines').focus();
 };
