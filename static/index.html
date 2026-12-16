@@ -16,6 +16,14 @@ input{width:5em}
 #cams>*{flex:1;min-width:0;aspect-ratio:4/3;max-height:55vh;background:#000;object-fit:contain}
 p{margin:10px 0}
 #status{white-space:pre-line;line-height:1.25;font-variant-numeric:tabular-nums}
+body{padding-bottom:60px}
+#recording{position:fixed;right:16px;bottom:16px;display:flex;align-items:center;gap:10px}
+#record{width:44px;height:44px;border-radius:50%;border:2px solid #cf2525;background:white;display:grid;place-items:center;cursor:pointer}
+#record::before{content:"";width:30px;height:30px;border-radius:50%;background:#dc2626}
+#record[aria-pressed="true"]::before{width:20px;height:20px;border-radius:3px}
+#record:disabled{opacity:.55;cursor:wait}
+#record-status{font:14px system-ui;max-width:min(320px,65vw);background:white;overflow-wrap:anywhere}
+#record-status:not(:empty){padding:5px 8px}
 </style>
 </head>
 <body>
@@ -69,5 +77,10 @@ es.onmessage = e => {
 };
 es.onerror = () => $('status').textContent = 'server down';
 </script>
+<div id="recording">
+  <span id="record-status" role="status"></span>
+  <button id="record" type="button" aria-label="Start recording both cameras" title="Start recording both cameras" aria-pressed="false"></button>
+</div>
+<script type="module" src="/recorder.js"></script>
 </body>
 </html>

@@ -21,9 +21,17 @@ uv run server.py
 
 Open http://127.0.0.1:8000 in Chrome or Safari and allow the camera so the iPhone (Continuity Camera) is picked up.
 
-Both cameras are enabled by default. Set `BAMBU_SHOW_CAMERA_FEED=false` in `.env` to display “camera intentionally hidden” and disable both camera feeds and the image endpoints. Set it to `true` to restore them. Restart the server and reload the page after changing this setting.
+Both cameras are enabled by default. Set `BAMBU_SHOW_CAMERA_FEED=false` in `.env` to display “camera intentionally hidden” and disable live previews and image endpoints. Set it to `true` to restore them. Restart the server and reload the page after changing this setting.
 
 Optionally set `BAMBU_CAMERA_NAME` in `.env` to the full external camera label without surrounding quotes. Restart the server and reload the page. If the name is blank or unavailable, the page tries the saved camera, an iPhone, then the first external camera.
+
+## Record a run
+
+Click the red dot at the bottom right of the printer page to record both cameras. Wait for “Recording” before starting the run. Click the same button (now a red square) to stop. Keep the tab open until the save confirmation appears. The print controls and trial buttons operate independently.
+
+Recordings require FFmpeg with libx264 on the server PATH and browser permission for the external camera. With previews hidden, the button activates both cameras for recording only. Neither preview appears and the image endpoints stay disabled.
+
+The server saves two silent videos directly in `~/Downloads`, named for the camera and local start and stop times, such as `Bambu 2026-12-15 19-32-01 to 2026-12-15 19-32-04.mp4`. The Bambu file uses the original camera colors. The external camera uses MP4 or WebM depending on the browser. Interrupted files may remain in `tmp_skydive-benchy/recordings/`.
 
 Offline, with no printer:
 

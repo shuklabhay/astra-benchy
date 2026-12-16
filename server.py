@@ -11,6 +11,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from recording import Recorder
+
 ROOT = Path(__file__).parent
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("PORT", "8000"))
@@ -429,7 +431,9 @@ class Printer:
 
 
 class Camera:
-    def __init__(self):
+    def __init__(self, temporary=False):
+        self.temporary = temporary
+        self.closed = threading.Event()
         self.frame = None
         self.fid = 0
         self.pushed_at = 0.0
@@ -449,9 +453,9 @@ class Camera:
         if not path.exists():
             return
         jpg = path.read_bytes()
-        while True:
+        while not self.closed.is_set():
             self.push(jpg)
-            time.sleep(float(os.environ.get("BAMBU_MOCK_FRAME_S", "1")))
+            self.closed.wait(float(os.environ.get("BAMBU_MOCK_FRAME_S", "1")))
 
     def read_exact(self, sock, n):
         buf = bytearray(n)
@@ -466,13 +470,13 @@ class Camera:
 
     def run(self):
         auth = struct.pack("<IIII", 0x40, 0x3000, 0, 0) + b"bblp".ljust(32, b"\0") + CODE.encode().ljust(32, b"\0")
-        while True:
+        while not self.closed.is_set():
             try:
                 raw = socket.create_connection((IP, 6000), timeout=10)
                 raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 with insecure_ctx().wrap_socket(raw, server_hostname=IP) as s:
                     s.sendall(auth)
-                    while True:
+                    while not self.closed.is_set():
                         size = struct.unpack("<I", self.read_exact(s, 16)[:4])[0]
                         jpg = self.read_exact(s, size)
                         if jpg[:2] == b"\xff\xd8":
@@ -484,6 +488,7 @@ class Camera:
 printer = Printer()
 SHOW_CAMERA_FEED = ENV.get("BAMBU_SHOW_CAMERA_FEED", "true").lower() in ("true", "1")
 camera = Camera() if SHOW_CAMERA_FEED else None
+recorder = Recorder(ROOT / "tmp_skydive-benchy" / "recordings", Path.home() / "Downloads")
 
 
 def render_index(camera_name, show_camera=SHOW_CAMERA_FEED):
@@ -496,6 +501,11 @@ def render_index(camera_name, show_camera=SHOW_CAMERA_FEED):
 
 
 INDEX = render_index(ENV.get("BAMBU_CAMERA_NAME", ""))
+
+
+RECORDER_JS = (ROOT / "static" / "recorder.js").read_text().replace(
+    "__CAMERA_NAME__", json.dumps(ENV.get("BAMBU_CAMERA_NAME", ""))
+).encode()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -530,6 +540,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path in ("/", "/index.html"):
             self.send_body(200, "text/html; charset=utf-8", INDEX)
+        elif self.path == "/recorder.js":
+            self.send_body(200, "text/javascript", RECORDER_JS)
         elif self.path == "/status":
             self.send_json(200, printer.status())
         elif self.path == "/filaments":
@@ -599,6 +611,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         length = int(self.headers.get("Content-Length") or 0)
+        if self.path.startswith("/record/"):
+            origins = {f"http://{host}:{self.server.server_port}" for host in ("localhost", "127.0.0.1")}
+            if self.headers.get("Origin") not in origins or not 0 <= length <= 32 * 1024 * 1024:
+                self.close_connection = True
+                self.send_json(403, {"error": "Recording request rejected"})
+                return
+            try:
+                result = recorder.request(self.path[8:], self.headers.get("X-Session"), self.rfile.read(length),
+                                          lambda: camera or Camera(temporary=True))
+                self.send_json(200, result)
+            except (OSError, ValueError) as exc:
+                self.send_json(400, {"error": str(exc)})
+            return
         raw = self.rfile.read(length) if length else b""
         if not self.path.startswith("/action/"):
             self.send_json(404, {"ok": False})
