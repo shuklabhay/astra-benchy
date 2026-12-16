@@ -55,14 +55,6 @@ Offline, with no printer:
 BAMBU_MOCK=1 BAMBU_MOCK_HEAT=1 uv run server.py
 ```
 
-## Tests
-
-```bash
-uv run pytest -q -s
-```
-
-Prints latency for each hop: click to response, click to MQTT publish, paho to socket, printer report to page, camera frame to page.
-
 ## Trial flow
 
 The page gives the agent operator-level controls and nothing more. The harness only does what a person at the machine would never do by hand (wipe, purge, hold temperature, extrusion amount per line); everything about managing the print is the agent's job.
