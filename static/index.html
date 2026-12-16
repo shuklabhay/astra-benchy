@@ -10,24 +10,11 @@ if (location.origin !== 'http://127.0.0.1:' + controllerPort) {
 }
 </script>
 <style>
-body{font:14px/1.4 system-ui,sans-serif;margin:10px auto;max-width:1050px;padding:0 10px;background:#fff;color:#18232d}
-button,input,select,textarea{font:inherit;color:inherit;box-sizing:border-box;border:1px solid #cbd3da;background:white;border-radius:6px;padding:5px 8px}
-button{font-weight:550;cursor:pointer}
-button:disabled,select:disabled{color:#788490;background:#f5f7f9;cursor:default}
-button:not(:disabled):hover{background:#edf4f6}
-input{width:4em}
-#controls{border-block:1px solid #dce2e6;padding:10px 0}
-#modes,#batch-footer,#activity header{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-#modes button{border-color:transparent;padding:4px 10px}
-#modes button[aria-pressed=true],#submit-batch:enabled{background:#125951;color:white}
-#modes span,#count,#batch-info{font-size:13px;color:#536371}
-#modes span,#edit,#submit-batch{margin-left:auto}
-#batch label{display:block;font-size:13px;margin:7px 0 5px}
-textarea{display:block;width:100%;margin-bottom:6px;resize:vertical;font:14px/1.45 ui-monospace,monospace;background:#f8fafb}
-textarea::placeholder{color:#677582}
-#batch-info.invalid,#err,#prime{color:#af361c}
-#single p{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin:8px 0 0}
-#status{font:13px/1.5 ui-monospace,monospace}
+body{font-family:"Times New Roman",Times,serif;font-size:18px;margin:8px;background:#fff;color:#000}
+button,textarea,select{font-family:inherit;font-size:18px}
+textarea{display:block;box-sizing:border-box;width:100%;margin:5px 0;resize:vertical}
+#batch-footer,#activity header{display:flex;align-items:center;justify-content:space-between;gap:5px}
+#batch-info.invalid{color:#a00}
 #cams{display:flex;gap:8px}
 #trials{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
 #view-cameras{margin-left:auto}
@@ -37,11 +24,10 @@ textarea::placeholder{color:#677582}
 #cams>.feed{flex:1;min-width:0;aspect-ratio:4/3;max-height:55vh;background:#000;object-fit:contain}
 p{margin:10px 0}
 #status{white-space:pre-line;line-height:1.25;font-variant-numeric:tabular-nums}
-body{padding-bottom:52px}
+body{padding-bottom:40px}
 body:has(#cams.expanded) #activity{visibility:hidden}
-#activity{font-variant-numeric:tabular-nums;border-top:1px solid #dce2e6;padding-top:8px}
-#activity section:empty{height:0}
-#marker{font-size:12px;color:#60717c}
+#activity{font-variant-numeric:tabular-nums;margin-top:24px}
+#activity::before{content:"";display:block;height:1px;background:#aaa;margin-bottom:12px}
 #marker{display:flex;align-items:center;gap:8px}
 #activity header{margin-bottom:4px}
 #clear{margin-right:auto;flex:none}
@@ -51,60 +37,42 @@ body:has(#cams.expanded) #activity{visibility:hidden}
 #marker::before,#marker::after{content:"";height:1px;background:currentColor;flex:1}
 #marker{margin:3px 0}
 #err:empty{display:none}
-#recording{position:fixed;left:0;right:0;bottom:0;padding:5px 10px;background:white;border-top:1px solid #dce2e6;display:flex;align-items:center;gap:10px}
+#recording{position:fixed;left:0;right:0;bottom:0;padding:4px 0 4px 8px;background:white;display:flex;align-items:center;gap:10px}
 #record{width:28px;height:28px;padding:0;border:0;background:transparent;display:grid;place-items:center;cursor:pointer}
 #record::before{content:"";width:10px;height:10px;border-radius:50%;background:#dc2626}
 #record[aria-pressed="true"]::before{border-radius:1px}
 #record:disabled{opacity:.55;cursor:wait}
 #record-status{font:14px system-ui;max-width:min(320px,65vw);background:white;overflow-wrap:anywhere}
 #record-status:not(:empty){padding:5px 8px}
-@media(min-width:840px){
-  #controls{float:left;width:50%;margin-right:3%;border-bottom:none}
-  #status,#err,#activity{margin-left:53%}
-  #status{border-top:1px solid #dce2e6;padding-top:10px}
-  #cams>.feed{max-height:44vh}
-}
 </style>
 </head>
 <body>
 __CAMERAS__
-<p id="trials"><select id="filament"></select> <button disabled data-a="start_trial" id="start">Start trial</button> <button disabled data-a="end_trial" id="end">End trial</button> <button id="view-cameras" hidden>View cameras</button></p>
+<p id="trials"><select id="filament"></select> <button disabled data-a="start_trial" id="start">start trial</button> <button disabled data-a="end_trial" id="end">end trial</button> <button id="view-cameras" hidden>View cameras</button></p>
 <div id="controls">
-  <div id="modes">
-    <button id="single-mode" aria-pressed="true">Single</button>
-    <button id="batch-mode" aria-pressed="false">Batch</button>
-    <span>Relative distances · mm</span>
-  </div>
-  <div id="single">
-    <p>X <input id="dx" aria-label="X" value="0" inputmode="decimal"> Y <input id="dy" aria-label="Y" value="0" inputmode="decimal"> Z <input id="dz" aria-label="Z" value="0" inputmode="decimal"> <button data-m="move" class="g" disabled>Move</button> <button data-m="draw" class="g" disabled>Draw</button></p>
-    <p>E <input id="de" aria-label="E" title="Filament travel in mm. Positive feeds, negative retracts." value="0" inputmode="decimal"> <button data-e class="g" disabled>Extrude</button></p>
-  </div>
-  <div id="batch" hidden>
-    <label for="lines">One per line · move X Y Z · draw X Y Z · extrude E</label>
-    <textarea id="lines" rows="4" spellcheck="false" autocapitalize="off" placeholder="move 0 0 0.2&#10;draw 4 2 0&#10;extrude -0.8" aria-describedby="batch-info"></textarea>
-    <div id="batch-footer">
-      <span id="batch-info" role="status"></span>
-      <button id="submit-batch" disabled>Queue batch</button>
-    </div>
+  <label for="lines">Batch · relative mm · one movement per line</label>
+  <textarea id="lines" rows="3" spellcheck="false" autocapitalize="off" placeholder="move X Y Z&#10;draw X Y Z&#10;extrude E" aria-describedby="batch-info"></textarea>
+  <div id="batch-footer">
+    <span id="batch-info" role="status"></span>
+    <button id="submit-batch" disabled>queue batch</button>
   </div>
   <div id="prime"></div>
 </div>
 <p id="status">connecting</p>
 <p id="err" role="alert"></p>
 <aside id="activity" aria-label="Movements">
-  <header><strong>Movements</strong> <span id="count">0 queued</span><button id="edit" disabled>Edit queue</button></header>
+  <header><span>Movements · <span id="count">0 queued</span></span><button id="edit" disabled>edit queue</button></header>
   <section id="history" aria-label="History"></section>
   <div id="marker" title="Sent to controller above · waiting below · motion timing estimated">now</div>
   <section id="waiting" aria-label="Queued actions"></section>
 </aside>
 <div id="recording">
-  <button id="clear" disabled>Clear queue</button>
+  <button id="clear" disabled>clear queue</button>
   <span id="record-status" role="status"></span>
   <button id="record" type="button" aria-label="Start recording both cameras" title="Start recording both cameras" aria-pressed="false"></button>
 </div>
 <script>
 const $ = id => document.getElementById(id);
-const num = id => Number($(id).value.trim() || 0);
 
 __QUEUE__
 
@@ -113,9 +81,6 @@ function bind(b, fn) {
   b.addEventListener('click', e => { if (e.detail === 0) fn(); });
 }
 document.querySelectorAll('button[data-a]').forEach(b => bind(b, () => act(b.dataset.a)));
-document.querySelectorAll('button[data-m]').forEach(b => bind(b, () =>
-  enqueue(b.dataset.m, {dx: num('dx'), dy: num('dy'), dz: num('dz')})));
-bind(document.querySelector('button[data-e]'), () => enqueue('extrude', {de: num('de')}));
 
 fetch('/filaments').then(r => r.json()).then(f => {
   for (const [k, v] of Object.entries(f)) $('filament').add(new Option(v, k));
@@ -154,7 +119,7 @@ function offline() {
   lastStatus = null;
   resetQueue();
   $('status').textContent = 'Reconnecting to printer controller…';
-  document.querySelectorAll('.g,#start,#end,#filament').forEach(b => b.disabled = true);
+  document.querySelectorAll('#start,#end,#filament').forEach(b => b.disabled = true);
 }
 let events;
 let poll;
