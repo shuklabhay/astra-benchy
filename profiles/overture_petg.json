@@ -1,0 +1,15 @@
+{
+  "name": "Overture PETG",
+  "source": "OVERTURE PETG Basic @Bambu Lab A1 mini 0.4 nozzle",
+  "nozzle": 270,
+  "nozzle_min": 220,
+  "bed_textured_pei": 75,
+  "bed_smooth_pei": 70,
+  "flow_ratio": 0.95,
+  "max_volumetric_speed": 9,
+  "fan_min": 20,
+  "fan_max": 40,
+  "fan_off_first_layers": 3,
+  "diameter": 1.75,
+  "density": 1.27
+}

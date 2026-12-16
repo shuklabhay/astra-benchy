@@ -1,5 +1,7 @@
 import json
+import math
 import os
+import re
 import socket
 import ssl
 import struct
@@ -13,16 +15,31 @@ HOST = "127.0.0.1"
 PORT = int(os.environ.get("PORT", "8000"))
 MOCK = os.environ.get("BAMBU_MOCK") == "1"
 
-FILAMENTS = {
-    "overture_petg": {"name": "Overture PETG", "nozzle": 240, "bed": 70, "min_extrude": 220},
-}
-
-STEPS = {0.1, 1.0, 10.0}
-JOG_FEED = {"X": 6000, "Y": 6000, "Z": 1200}
+LINE_W = 0.42
+TRAVEL_F = 6000
+Z_F = 1200
+DRAW_V = 30.0
 EXTRUDE_MM = 5.0
 EXTRUDE_FEED = 150
 CONT_CHUNK_MM = 1.0
 CONT_MAX_S = 60
+TRIAL_TIMEOUT_S = 900
+LIMITS = {"x": (0.0, 180.0), "y": (0.0, 180.0), "z": (0.1, 150.0)}
+PARK = [90.0, 90.0, 10.0]
+WIPE = (ROOT / "gcode" / "a1mini_wipe_nozzle.gcode").read_text().strip()
+
+
+def load_filaments():
+    plate = os.environ.get("BAMBU_PLATE", "textured_pei")
+    out = {}
+    for path in sorted((ROOT / "profiles").glob("*.json")):
+        d = json.loads(path.read_text())
+        d["bed"] = d[f"bed_{plate}"]
+        out[path.stem] = d
+    return out
+
+
+FILAMENTS = load_filaments()
 
 
 def load_env():
@@ -54,12 +71,31 @@ class MockClient:
     def __init__(self):
         self.sent = []
         self.on_message = None
+        self.targets = {"nozzle": 0.0, "bed": 0.0}
+        self.heater = None
 
     def is_connected(self):
         return True
 
     def publish(self, topic, payload):
         self.sent.append((time.perf_counter(), topic, payload))
+        if os.environ.get("BAMBU_MOCK_HEAT") == "1":
+            param = json.loads(payload).get("print", {}).get("param") or ""
+            for code, key in (("M104", "nozzle"), ("M140", "bed")):
+                for m in re.finditer(code + r" S(\d+)", param):
+                    self.targets[key] = float(m.group(1))
+                    if not self.heater:
+                        self.heater = threading.Thread(target=self.heat, daemon=True)
+                        self.heater.start()
+
+    def heat(self):
+        temps = {"nozzle": 25.0, "bed": 25.0}
+        while True:
+            for k in temps:
+                temps[k] += max(-8.0, min(8.0, self.targets[k] - temps[k]))
+            self.inject({"nozzle_temper": temps["nozzle"], "nozzle_target_temper": self.targets["nozzle"],
+                         "bed_temper": temps["bed"], "bed_target_temper": self.targets["bed"]})
+            time.sleep(0.1)
 
     def inject(self, report):
         self.on_message(self, None, type("M", (), {"payload": json.dumps({"print": report}).encode()}))
@@ -95,9 +131,14 @@ class Printer:
         self.cond = threading.Condition()
         self.version = 0
         self.seq = 0
-        self.homed = False
-        self.filament = "overture_petg"
+        self.filament = next(iter(FILAMENTS))
+        self.trial = "idle"
+        self.trial_id = 0
+        self.pos = None
+        self.layers = []
+        self.fan = 0
         self.extruding = threading.Event()
+        self.alock = threading.Lock()
         if MOCK:
             self.client = MockClient()
             self.state = {"nozzle_temper": 25.0, "nozzle_target_temper": 0, "bed_temper": 25.0,
@@ -133,9 +174,13 @@ class Printer:
     def gcode(self, text):
         self.publish({"print": {"command": "gcode_line", "param": text + "\n"}})
 
+    def profile(self):
+        return FILAMENTS[self.filament]
+
     def status(self):
         with self.cond:
             s = self.state
+            f = self.profile()
             return {
                 "v": self.version,
                 "connected": self.client.is_connected(),
@@ -144,22 +189,48 @@ class Printer:
                 "bed": s.get("bed_temper"),
                 "bed_target": s.get("bed_target_temper"),
                 "state": s.get("gcode_state"),
-                "homed": self.homed,
+                "trial": self.trial,
+                "pos": [round(v, 2) for v in self.pos] if self.pos else None,
+                "layer": len([z for z in self.layers if self.pos and z <= self.pos[2] + 1e-6]),
+                "fan": self.fan,
                 "extruding": self.extruding.is_set(),
-                "filament": FILAMENTS[self.filament]["name"],
+                "filament": f["name"],
+                "profile": {"nozzle": f["nozzle"], "bed": f["bed"]},
             }
 
+    def temps_ready(self):
+        f = self.profile()
+        n = self.state.get("nozzle_temper") or 0
+        b = self.state.get("bed_temper") or 0
+        return n >= f["nozzle"] - 5 and b >= f["bed"] - 2
+
     def hot_enough(self):
-        return (self.state.get("nozzle_temper") or 0) >= FILAMENTS[self.filament]["min_extrude"]
+        return (self.state.get("nozzle_temper") or 0) >= self.profile()["nozzle_min"]
 
     def busy_printing(self):
         return self.state.get("gcode_state") in ("RUNNING", "PREPARE")
 
+    def run_trial(self, tid):
+        deadline = time.time() + TRIAL_TIMEOUT_S
+        with self.cond:
+            while self.trial_id == tid and self.trial == "heating":
+                if self.temps_ready():
+                    self.trial = "ready"
+                    self.version += 1
+                    self.cond.notify_all()
+                    return
+                if time.time() > deadline:
+                    self.trial = "error"
+                    self.version += 1
+                    self.cond.notify_all()
+                    return
+                self.cond.wait(0.25)
+
     def continuous(self):
         start = time.time()
-        self.gcode("M83")
         period = CONT_CHUNK_MM / (EXTRUDE_FEED / 60)
-        while self.extruding.is_set() and time.time() - start < CONT_MAX_S and self.hot_enough():
+        self.gcode("M83")
+        while self.extruding.is_set() and self.trial == "ready" and time.time() - start < CONT_MAX_S and self.hot_enough():
             self.gcode(f"G1 E{CONT_CHUNK_MM:g} F{EXTRUDE_FEED}")
             end = time.perf_counter() + period
             while self.extruding.is_set() and time.perf_counter() < end:
@@ -167,53 +238,116 @@ class Printer:
         self.extruding.clear()
         self.bump()
 
+    def target(self, args):
+        try:
+            d = [float(args.get(k, 0) or 0) for k in ("dx", "dy", "dz")]
+        except (TypeError, ValueError):
+            raise ValueError("bad move")
+        if any(not math.isfinite(v) or abs(v) > 180 for v in d):
+            raise ValueError("bad move")
+        lims = list(LIMITS.values())
+        return [min(max(p + v, lo), hi) for p, v, (lo, hi) in zip(self.pos, d, lims)]
+
+    def layer_height(self, z):
+        below = [lz for lz in self.layers if lz < z - 1e-6]
+        return min(max(z - (max(below) if below else 0.0), 0.04), 0.4)
+
+    def fan_for(self, z):
+        f = self.profile()
+        idx = len({round(lz, 3) for lz in self.layers if lz <= z + 1e-6})
+        return 0 if idx <= f["fan_off_first_layers"] else f["fan_max"]
+
+    def move(self, args, draw):
+        t = self.target(args)
+        dx, dy, dz = (a - b for a, b in zip(t, self.pos))
+        xy = math.hypot(dx, dy)
+        if xy < 1e-4 and abs(dz) < 1e-4:
+            return
+        coords = f"X{t[0]:.3f} Y{t[1]:.3f} Z{t[2]:.3f}"
+        if not draw or xy < 1e-4:
+            feed = Z_F if xy < 1e-4 else TRAVEL_F
+            self.gcode(f"G90\nG1 {coords} F{feed}")
+            self.pos = t
+            return
+        f = self.profile()
+        h = self.layer_height(t[2])
+        area = math.pi * (f["diameter"] / 2) ** 2
+        e = xy * LINE_W * h / area * f["flow_ratio"]
+        v = min(DRAW_V, f["max_volumetric_speed"] / (LINE_W * h))
+        lines = ["G90", "M83"]
+        if not any(abs(lz - t[2]) < 1e-6 for lz in self.layers):
+            self.layers.append(t[2])
+        fan = self.fan_for(t[2])
+        if fan != self.fan:
+            self.fan = fan
+            lines.append(f"M106 P1 S{round(255 * fan / 100)}")
+        lines.append(f"G1 {coords} E{e:.5f} F{v * 60:.0f}")
+        self.gcode("\n".join(lines))
+        self.pos = t
+
+    def start_trial(self):
+        if self.busy_printing():
+            raise ValueError("printer busy")
+        if self.trial in ("heating", "ready"):
+            return
+        f = self.profile()
+        self.trial_id += 1
+        self.layers = []
+        self.fan = 0
+        self.gcode(f"M140 S{f['bed']}\nM104 S170\nM106 P1 S0\nG28")
+        self.gcode(WIPE)
+        self.gcode(
+            f"G28\nG29.2 S1\nG90\nM83\nG1 Z{PARK[2]:g} F{Z_F}\n"
+            f"G1 X{PARK[0]:g} Y{PARK[1]:g} F{TRAVEL_F}\nM104 S{f['nozzle']}"
+        )
+        self.pos = list(PARK)
+        self.trial = "heating"
+        threading.Thread(target=self.run_trial, args=(self.trial_id,), daemon=True).start()
+
+    def end_trial(self):
+        self.extruding.clear()
+        self.trial_id += 1
+        lines = ["M104 S0", "M140 S0", "M106 P1 S0"]
+        if self.pos:
+            z = min(self.pos[2] + 10, LIMITS["z"][1])
+            lines += ["G90", f"G1 Z{z:.3f} F{Z_F}", f"G1 Y{LIMITS['y'][1] - 10:g} F{TRAVEL_F}"]
+            self.pos = [self.pos[0], LIMITS["y"][1] - 10, z]
+        self.gcode("\n".join(lines))
+        self.fan = 0
+        self.trial = "idle"
+
     def action(self, name, args):
-        f = FILAMENTS[self.filament]
-        if name in ("pause", "resume", "stop"):
-            self.extruding.clear()
-            self.publish({"print": {"command": name, "param": ""}})
+        with self.alock:
+            self.dispatch(name, args)
+        self.bump()
+
+    def dispatch(self, name, args):
+        if name == "end_trial":
+            self.end_trial()
         elif name == "stop_extrude":
             self.extruding.clear()
-        elif self.busy_printing():
-            raise ValueError("printing")
+        elif name == "start_trial":
+            self.start_trial()
         elif name == "filament":
+            if self.trial != "idle":
+                raise ValueError("end trial first")
             if args.get("id") not in FILAMENTS:
                 raise ValueError("unknown filament")
             self.filament = args["id"]
-        elif name == "heat":
-            self.gcode(f"M104 S{f['nozzle']}\nM140 S{f['bed']}")
-        elif name == "cool":
-            self.extruding.clear()
-            self.gcode("M104 S0\nM140 S0")
-        elif name == "home":
-            self.gcode("G28")
-            self.homed = True
-        elif name == "jog":
-            axis = str(args.get("axis", "")).upper()
-            try:
-                step = float(args.get("step", 0))
-                direction = 1 if int(args.get("dir", 0)) > 0 else -1
-            except (TypeError, ValueError):
-                raise ValueError("bad jog")
-            if axis not in JOG_FEED or step not in STEPS:
-                raise ValueError("bad jog")
-            if not self.homed:
-                raise ValueError("home first")
-            self.gcode(f"G91\nG1 {axis}{direction * step:g} F{JOG_FEED[axis]}\nG90")
+        elif name not in ("move", "draw", "extrude", "retract", "start_extrude"):
+            raise ValueError("unknown action")
+        elif self.trial != "ready":
+            raise ValueError("start trial first" if self.trial == "idle" else f"trial {self.trial}")
+        elif name in ("move", "draw"):
+            self.move(args, name == "draw")
+        elif not self.hot_enough():
+            raise ValueError("nozzle cold")
         elif name in ("extrude", "retract"):
-            if not self.hot_enough():
-                raise ValueError("nozzle cold")
             e = EXTRUDE_MM if name == "extrude" else -EXTRUDE_MM
             self.gcode(f"M83\nG1 E{e:g} F{EXTRUDE_FEED}")
-        elif name == "start_extrude":
-            if not self.hot_enough():
-                raise ValueError("nozzle cold")
-            if not self.extruding.is_set():
-                self.extruding.set()
-                threading.Thread(target=self.continuous, daemon=True).start()
-        else:
-            raise ValueError("unknown action")
-        self.bump()
+        elif not self.extruding.is_set():
+            self.extruding.set()
+            threading.Thread(target=self.continuous, daemon=True).start()
 
 
 class Camera:
