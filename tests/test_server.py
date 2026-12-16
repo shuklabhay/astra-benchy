@@ -708,3 +708,21 @@ def test_missing_target_confirmation_cancels_warmup(monkeypatch):
     assert p.trial == "stopping"
     p.client.inject({"nozzle_target_temper": 0})
     assert p.trial == "idle"
+
+
+def test_manual_queue_timing_and_stale_trial(port):
+    c = http.client.HTTPConnection("127.0.0.1", port)
+    make_ready(c)
+    token = server.printer.status()["trial_token"]
+    assert token
+    assert post(c, "move", {"dx": 10, "trial_token": token})[1]["seconds"] == pytest.approx(0.02)
+    assert post(c, "extrude", {"de": 0.8, "trial_token": token})[1]["seconds"] == pytest.approx(0.8 / 30)
+    assert post(c, "draw", {"dy": 20, "trial_token": token})[1]["seconds"] == pytest.approx(1)
+    post(c, "end_trial")
+    server.printer.client.inject({"nozzle_target_temper": 0, "bed_target_temper": 0})
+    assert server.printer.status()["trial_token"] is None
+    make_ready(c)
+    assert server.printer.status()["trial_token"] != token
+    assert post(c, "move", {"dx": 10, "trial_token": token})[0] == 400
+    assert sent_params() == []
+    c.close()

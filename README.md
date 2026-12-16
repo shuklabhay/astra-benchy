@@ -27,7 +27,11 @@ Optionally set `BAMBU_CAMERA_NAME` in `.env` to the full external camera label w
 
 ## Shared controls
 
-You can edit X, Y, Z and E at any time. Move, Draw and Extrude stay disabled until the trial is ready. Start waits up to 12 seconds for the printer to confirm both initial heater targets before sending any motion. Warming to those temperatures takes longer. If confirmation fails the controller requests shutdown. End requests a fresh status report immediately and waits for both targets to read zero.
+You can edit X, Y, Z and E at any time. During an active trial, each Move, Draw or Extrude click captures the current distances. Up to eight actions can wait in this tab during warmup, reheating or another move. Queue the indicated positive extrusion before the first Draw. The action log shows the last 150 entries above the line and upcoming actions below. Sent means the controller accepted the request. The page estimates motion time from distance and feed rate, so check the camera for physical completion.
+
+Clear queue drops unsent actions. End bypasses the queue. A rejected request, lost connection, trial change or page reload discards waiting actions. Use one control tab because other tabs share the printer but have separate queues and logs.
+
+Start waits up to 12 seconds for the printer to confirm both initial heater targets before sending any motion. Warming to those temperatures takes longer. If confirmation fails the controller requests shutdown. End requests a fresh status report immediately and waits for both targets to read zero.
 
 If the page shows HMS 0500-0500-0001-0007, the printer reported an MQTT command verification failure. Live video and temperature readings can still work. Check LAN Only and Developer Mode on the printer and review the printer display. Start stays disabled while the printer reports this fault.
 
