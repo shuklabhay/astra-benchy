@@ -400,3 +400,54 @@ def test_camera_frame_latency(port):
     s.close()
     ms = report(f"camera frame in -> browser ({sizes[0]//1000}KB)", lat)
     assert pct(ms, 0.95) < 10
+
+
+@pytest.mark.parametrize("dx,dy,expected", [
+    (3, 4, "G1 X92.400 Y93.200 E-0.800 F1800"),
+    (-0.4, 0, "G1 X90.000 Y90.000 E-0.800 F900"),
+])
+def test_end_wipes_last_stroke_then_side_wiper(port, dx, dy, expected):
+    c = http.client.HTTPConnection("127.0.0.1", port)
+    make_ready(c)
+    post(c, "move", {"dz": -9.8})
+    post(c, "extrude", {"de": 0.8})
+    post(c, "draw", {"dx": dx, "dy": dy})
+    assert post(c, "end_trial")[0] == 200
+    assert sent_params()[-1].splitlines() == [
+        "M104 S0", "M140 S0", "M106 P1 S0", "G90", "M83", expected,
+        "G1 Z10.200 F3000", "G1 X0 F18000", "G1 X-13.0 F3000",
+        "G1 X0 F18000", "G1 Y170 F30000",
+    ]
+    assert server.printer.pos == pytest.approx([0, 170, 10.2])
+    count = len(sent_params())
+    post(c, "end_trial")
+    assert len(sent_params()) == count
+
+
+@pytest.mark.parametrize("amount", [0.3, 0.8, 1.2])
+def test_end_respects_manual_retract_and_travel(port, amount):
+    c = http.client.HTTPConnection("127.0.0.1", port)
+    make_ready(c)
+    post(c, "draw", {"dx": 3})
+    post(c, "extrude", {"de": -amount})
+    post(c, "move", {"dz": 1})
+    post(c, "end_trial")
+    lines = sent_params()[-1].splitlines()
+    assert [line for line in lines if " E-" in line] == (["G1 E-0.500 F1800"] if amount < 0.8 else [])
+    assert "G1 X-13.0 F3000" in lines
+
+
+def test_cancel_heating_only_shuts_down(port):
+    c = http.client.HTTPConnection("127.0.0.1", port)
+    post(c, "start_trial")
+    post(c, "end_trial")
+    assert sent_params()[-1].splitlines() == ["M104 S0", "M140 S0", "M106 P1 S0"]
+
+
+def test_end_at_z_limit_avoids_side_travel(port):
+    c = http.client.HTTPConnection("127.0.0.1", port)
+    make_ready(c)
+    post(c, "move", {"dz": 140})
+    post(c, "draw", {"dx": 3})
+    post(c, "end_trial")
+    assert "X-13" not in sent_params()[-1] and "Y170" not in sent_params()[-1]

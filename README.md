@@ -43,9 +43,9 @@ The page gives the agent operator-level controls and nothing more. The harness o
 2. **move**: relative x/y/z travel, no extrusion, clamped to the 180 x 180 bed.
 3. **draw**: the same relative move at up to 20 mm/s while extruding a line (0.5 mm wide on the first layer, 0.42 mm above, as in Bambu's A1 mini profile) at the current layer height (profile flow ratio, max volumetric speed). Part fan stays off for the first 3 layers.
 4. **extrude**: push a typed amount of filament, negative retracts, up to 20 mm either way. Retracts and pushes up to 2 mm run at 30 mm/s (Bambu's retraction speed); longer pushes run at 2.5 mm/s so the filament can melt. Travel runs at 500 mm/s and z at 50 mm/s.
-5. **end trial**: heaters and fan off, lift 10 mm, bed forward.
+5. **end trial**: click immediately after the last draw. The controller switches off heat and fan, finishes the 0.8 mm retraction while tracing back up to 1 mm of the last flat stroke, lifts above the highest drawn layer, sweeps the A1 mini side wiper and presents the bed. A manual travel cancels the trace back. Ending during warmup requests shutdown without a wipe.
 
-Nothing retracts or lifts on its own. A hot nozzle that sits still oozes, and a travel move with filament pushed forward strings, so the agent has to retract and lift before pausing or travelling and push the filament back before drawing again. The page shows temperatures, position and layer, not how much filament is retracted: the agent has to keep track of that.
+Between strokes the agent controls every retract and lift. A hot nozzle that sits still oozes, and a travel move with filament pushed forward strings, so the agent has to retract and lift before pausing or travelling and push the filament back before drawing again. The page shows temperatures, position and layer, not how much filament is retracted: the agent has to keep track of that.
 
 While a trial is ready the server re-sends the profile temperatures every 60 s. If the printer drops a target anyway (the A1 mini idle heater timeout), controls lock as `reheating` until it is back.
 
