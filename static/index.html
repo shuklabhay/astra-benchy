@@ -25,7 +25,7 @@ p{margin:0}
 textarea{width:100%;flex:1;min-height:0;resize:none;white-space:pre;overflow:auto;tab-size:3}
 #activity{overflow:auto;overscroll-behavior:contain}
 #actions{position:sticky;top:0;background:white;display:grid;grid-template-columns:1fr 1fr;gap:4px}
-#status,#err,#prime,#marker{white-space:pre-line;overflow-wrap:anywhere}
+#status,#err,#prime,#marker,#batch-info{white-space:pre-line;overflow-wrap:anywhere}
 #err{max-height:4em;overflow:auto}
 #err,.invalid{color:#a00}
 #err:empty,#prime:empty,#batch-info:empty,#count:empty,#marker:empty{display:none}
@@ -59,7 +59,7 @@ __CAMERAS__
   </section>
   <aside class="panel" id="activity" aria-label="Motion and status">
     <div id="actions">
-      <button id="submit-batch" title="Queue up to 20 seconds (⌘ / Ctrl + Enter)" disabled>Queue</button>
+      <button id="submit-batch" title="Queue up to 60 seconds (⌘ / Ctrl + Enter)" disabled>Queue</button>
       <button id="repeat" disabled>Repeat</button>
       <button id="load" disabled>Load last</button>
       <button id="inspect" disabled>Inspect</button>
@@ -68,7 +68,7 @@ __CAMERAS__
     <div id="count"></div>
     <div class="row"><select id="recent" aria-label="Load batch from history"></select><button id="edit" disabled>Edit</button></div>
     <div id="prime"></div>
-    <p id="status"></p><div id="estimate-row" hidden>Estimated · <span id="estimate">—</span></div>
+    <p id="status"></p>
     <details><summary>Movements</summary><div id="history"></div></details>
   </aside>
 </main>
@@ -107,11 +107,8 @@ function renderStatus(s) {
     s.progress,
     `Layer ${s.layer} · fan ${s.fan}%`,
     `Nozzle ${temp(s.nozzle, s.nozzle_target)} · bed ${temp(s.bed, s.bed_target)}`,
-    s.pos && 'Commanded · ' + xyz(s.pos),
-    s.queue.pending.length && 'Queue end · ' + xyz(s.queue.endpoint),
+    s.queue.pending.length ? 'Queue end · ' + xyz(s.queue.endpoint) : s.pos && 'Last sent · ' + xyz(s.pos),
   ].filter(Boolean).join('\n');
-  $('estimate-row').hidden = !s.queue.current;
-  $('estimate').textContent = xyz(s.queue.estimated);
   updateQueue();
   const prime = s.retracted_mm > 0;
   $('prime').textContent = prime ? `retracted · extrude +${s.retracted_mm} mm before drawing` : '';

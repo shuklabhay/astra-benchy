@@ -20,7 +20,7 @@ from paho.mqtt.client import MQTT_ERR_NO_CONN
 
 from camera_filter import preview
 from recording import Recorder
-from motion import MotionQueue
+from motion import MAX_SECONDS, MIN_SECONDS, MotionQueue
 
 ROOT = Path(__file__).parent
 HOST = "127.0.0.1"
@@ -584,6 +584,17 @@ class Printer:
                         self.gcode("M104 S0\nM140 S0\nM106 P1 S0")
                     self.request_status()
 
+    def preview_draft(self, lines):
+        with self.cond:
+            if self.trial == "stopping" or self.queue.bookmark:
+                raise ValueError("Draft preview unavailable during shutdown or inspection")
+            model = self.queue.projected_printer()
+            if self.trial == "idle":
+                model.layers = []
+                model.retracted = START_RETRACT
+        times, end = self.queue.plan(model, lines, False, math.inf)
+        return {"seconds": sum(times), "endpoint": end, "times": times[:int(MAX_SECONDS / MIN_SECONDS)]}
+
     def action(self, name, args):
         with self.alock, self.cond:
             if not self.client.is_connected():
@@ -905,6 +916,9 @@ class Handler(BaseHTTPRequestHandler):
             args = json.loads(raw) if raw else {}
             if not isinstance(args, dict):
                 raise ValueError("bad body")
+            if self.path == "/action/preview":
+                self.send_json(200, {"ok": True, **printer.preview_draft(args.get("lines"))})
+                return
             result = printer.action(self.path[8:], args)
             self.send_json(200, {"ok": True, **(result or {}), "snapshot": printer.status()})
         except ValueError as e:

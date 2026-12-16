@@ -4,7 +4,7 @@ import threading
 import time
 from collections import deque
 
-MAX_SECONDS = 20
+MAX_SECONDS = 60
 MIN_SECONDS = 0.1
 
 
@@ -72,14 +72,9 @@ class MotionQueue:
 
     def status(self):
         p = self.printer
-        estimate = p.pos
-        if self.current and p.pos:
-            fraction = self.remaining() / self.current["duration"]
-            estimate = [round(x + (y - x) * fraction, 2) for x, y in zip(p.pos, self.current["start"])]
         return {
             "paused": self.paused, "error": self.error, "inspecting": bool(self.bookmark),
             "seconds": round(self.seconds(), 3), "remaining": round(self.remaining(), 3),
-            "estimated": estimate if p.trial in ("ready", "reheating") else None,
             "endpoint": self.pending[-1]["end"] if self.pending else p.pos,
             "current": dict(self.current) if self.current else None,
             "pending": [self.summary(b) for b in self.pending],
@@ -87,18 +82,24 @@ class MotionQueue:
             "previousTrial": self.previous_trial, "maxSeconds": MAX_SECONDS, "minSeconds": MIN_SECONDS
         }
 
-    def plan(self, lines, partial):
+    def projected_printer(self):
         p = self.printer
         model = copy.copy(p)
-        model.pos = list(self.park if p.trial == "heating" else p.pos)
+        model.pos = list(self.park if p.trial in ("idle", "heating") else p.pos)
         model.layers = p.layers.copy()
         model.gcode = lambda text: None
         model.hot_enough = lambda: True
         for batch in self.pending:
             for line in batch["lines"][batch["index"]:]:
                 model.dispatch_motion(*movement(line))
+        return model
+
+    @staticmethod
+    def plan(model, lines, partial, budget):
+        if not isinstance(lines, list) or not lines or any(
+                not isinstance(line, str) or len(line) > 128 for line in lines):
+            raise ValueError("Invalid batch")
         times = []
-        budget = MAX_SECONDS - self.seconds()
         for i, line in enumerate(lines):
             before = model.pos
             try:
@@ -117,10 +118,7 @@ class MotionQueue:
     def submit(self, lines, partial=False, kind="Batch"):
         if not self.active():
             raise ValueError("Trial unavailable")
-        if not isinstance(lines, list) or not lines or any(
-                not isinstance(line, str) or len(line) > 128 for line in lines):
-            raise ValueError("Invalid batch")
-        times, end = self.plan(lines, partial)
+        times, end = self.plan(self.projected_printer(), lines, partial, MAX_SECONDS - self.seconds())
         self.serial += 1
         self.pending.append(dict(id=self.serial, kind=kind, lines=lines[:len(times)], times=times,
                                  index=0, end=end, state="Queued"))
@@ -220,7 +218,6 @@ class MotionQueue:
                         continue
                     batch = self.pending[0]
                     i = batch["index"]
-                    start = p.pos
                     seq = p.seq
                     try:
                         duration = max(MIN_SECONDS, p.dispatch_motion(*movement(batch["lines"][i])) or 0)
@@ -230,7 +227,7 @@ class MotionQueue:
                         continue
                     batch["index"] += 1
                     batch["state"] = "Dispatched"
-                    self.current = dict(id=batch["id"], number=i+1, start=start, duration=duration,
+                    self.current = dict(id=batch["id"], number=i+1, duration=duration,
                                         until=time.monotonic()+duration, seq=p.seq if p.seq != seq else None,
                                         total=len(batch["lines"]), acknowledged=False, line=batch["lines"][i])
                     p.bump()
