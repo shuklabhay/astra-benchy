@@ -30,19 +30,25 @@ class MotionTests(unittest.TestCase):
 
     def test_limits_and_projection(self):
         with self.assertRaises(ValueError):
-            self.send("batch", lines=["move 1 0 0"] * 65)
-        with self.assertRaises(ValueError):
             self.send("batch", lines=["draw 1 0 0"])
         self.send("batch", lines=["extrude .8", "draw 10 0 0"])
         self.send("batch", lines=["draw 0 2 0"])
         self.assertEqual(self.p.status()["queue"]["endpoint"], [100, 92, 10])
         self.assertEqual(self.p.pos, PARK)
         self.assertEqual(self.p.client.sent, [])
-        with self.assertRaises(ValueError):
-            self.send("batch", lines=["move 1 0 0"])
         self.assertEqual(self.send("edit", id=2)["lines"], ["draw 0 2 0"])
         self.send("clear")
         self.assertFalse(self.q.pending)
+
+    def test_shared_time_window(self):
+        for size in (85, 75, 40):
+            self.assertEqual(self.send("batch", lines=["move .1 0 0"] * size)["accepted"], size)
+        self.assertAlmostEqual(self.q.seconds(), 20)
+        with self.assertRaises(ValueError):
+            self.send("batch", lines=["move 1 0 0"])
+        self.send("clear")
+        self.assertFalse(self.q.pending)
+        self.assertEqual(self.send("batch", lines=["move .1 0 0"] * 220, partial=True)["accepted"], 200)
 
     def test_budget(self):
         lines = ["extrude 20"] * 3

@@ -6,7 +6,7 @@ const cameraSize = {width: {ideal: 1920}, height: {ideal: 1080}};
 let connecting = false;
 const stop = stream => stream?.getTracks().forEach(track => track.stop());
 
-async function connectCamera(cycle = false) {
+async function connectCamera() {
   if (connecting) return;
   connecting = true;
   retry.disabled = true;
@@ -23,11 +23,10 @@ async function connectCamera(cycle = false) {
     const cams = list.filter(d => !/facetime|built-in|macbook|desk view/i.test(d.label));
     const current = phone.srcObject?.getVideoTracks()[0]?.getSettings().deviceId;
     const name = (phone.dataset.cameraName || __CAMERA_NAME__).trim().toLowerCase();
-    const preferred = (name && cams.find(d => d.label.toLowerCase() === name))
+    const next = (name && cams.find(d => d.label.toLowerCase() === name))
       || cams.find(d => d.deviceId === localStorage.cam)
       || cams.find(d => /iphone/i.test(d.label)) || cams[0];
-    if (!preferred) throw new Error('iPhone camera not detected');
-    const next = cycle ? cams[(cams.findIndex(d => d.deviceId === current) + 1) % cams.length] : preferred;
+    if (!next) throw new Error('iPhone camera not detected');
     if (current !== next.deviceId || !phone.srcObject?.active) {
       stop(phone.srcObject);
       if (probe?.getVideoTracks()[0]?.getSettings().deviceId === next.deviceId) {
@@ -46,7 +45,6 @@ async function connectCamera(cycle = false) {
       await phone.play();
       phone.title = `${phone.videoWidth} × ${phone.videoHeight}`;
     }
-    if (cycle) localStorage.cam = next.deviceId;
     retry.hidden = true;
   } catch (err) {
     stop(phone.srcObject);
@@ -66,7 +64,6 @@ const button = $('record');
 
 function setRecording(active, pending = false) {
   button.disabled = pending;
-  if ($('switch-camera')) $('switch-camera').disabled = active || pending;
   button.title = active ? 'Stop recording' : 'Start recording both cameras';
   button.setAttribute('aria-label', button.title);
   button.setAttribute('aria-pressed', String(active));
@@ -103,9 +100,6 @@ if (lastStatus) syncRecording(lastStatus.recording);
 
 if (visible) {
   retry.onclick = () => connectCamera();
-  $('switch-camera').onclick = () => {
-    if (!phone.closest(".expanded") && !button.disabled && !recorder) connectCamera(true);
-  };
   media?.addEventListener('devicechange', () => {
     if (retry.hidden && !connecting && !button.disabled && !recorder) connectCamera();
   });

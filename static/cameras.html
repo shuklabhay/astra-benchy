@@ -8,7 +8,7 @@ body:has(#cams.expanded){overflow:hidden}
 #cams.expanded :is(img,video){cursor:zoom-in;transform-origin:0 0}
 #cams.expanded .zoomed :is(img,video){cursor:grab}
 #cams.expanded .zoomed :is(img,video):active{cursor:grabbing}
-.viewer-control{position:absolute;display:flex;gap:6px;align-items:center;color:white;font:14px system-ui;background:#111c;padding:6px 9px;border-radius:6px;border:0;cursor:pointer}
+.viewer-control{position:absolute;display:flex;gap:6px;align-items:center;color:white;font:inherit;background:#111c;padding:6px 9px;border-radius:6px;border:0;cursor:pointer}
 .viewer-control:hover{background:#333}
 #close-cameras{top:8px;right:8px;z-index:1;font-size:24px;line-height:1}
 .zoom{bottom:8px;right:8px}
@@ -17,19 +17,16 @@ body:has(#cams.expanded){overflow:hidden}
 @media(max-height:calc(112.5vw + 84px)) and (max-width:calc(88.89vh + 80px)){
   #cams.expanded .feed:first-of-type .overview{right:48px}
 }
-.age{position:absolute;top:6px;left:6px;font:11px system-ui;background:#111c;color:white;border-radius:4px;padding:3px 6px;pointer-events:none}
-.age.stale{background:#972922}
 #cams:not(.expanded) :is(img,video){cursor:zoom-in}
 #cams.expanded .feed{width:min(100%,calc((100dvh - 70px) * 8 / 9))}
 #cams.expanded{padding-top:48px}
-#cams.expanded::before{content:"Click to zoom 2× / 4× · Drag to pan · Esc to close";position:absolute;top:14px;left:10px;font:12px system-ui;color:white}
-#switch-camera{position:absolute;right:5px;bottom:5px;font-size:11px;background:#111c;color:white;border:0}
-.expanded #switch-camera{display:none}
+#cams.expanded::before{content:"Click to zoom · Drag to pan";position:absolute;top:14px;left:10px;font-size:14px;color:white}
+.warning:not(:empty){position:absolute;top:4px;left:4px;background:#900;color:white;padding:2px 5px;pointer-events:none}
 </style>
 <div id="cams" aria-label="Cameras">
   <button class="viewer-control" id="close-cameras" aria-label="Close cameras">×</button>
   <div class="feed"><img id="printer" alt="printer camera" draggable="false"></div>
-  <div class="feed" id="external"><video id="phone" data-camera-name="__CAMERA_NAME__" autoplay playsinline muted></video><button id="switch-camera">Switch camera</button><button id="retry">connecting camera…</button></div>
+  <div class="feed" id="external"><video id="phone" data-camera-name="__CAMERA_NAME__" autoplay playsinline muted></video><button id="retry">connecting camera…</button></div>
 </div>
 <template id="zoom-control">
   <button class="viewer-control zoom">
@@ -61,9 +58,9 @@ document.addEventListener('keydown', e => {
 for (const feed of cams.querySelectorAll('.feed')) {
   const media = feed.querySelector('img,video');
   const name = media.id === 'printer' ? 'printer' : 'external';
-  const age = document.createElement('span');
-  age.className = 'age';
-  feed.append(age);
+  const warning = document.createElement('span');
+  warning.className = 'warning';
+  feed.append(warning);
   media.addEventListener('click', () => {
     if (!cams.classList.contains('expanded')) showViewer(true);
   });
@@ -76,9 +73,7 @@ for (const feed of cams.querySelectorAll('.feed')) {
   }
   setInterval(() => {
     const ms = Math.max(0, Math.round(performance.now() - media.frameAt));
-    age.textContent = (media.id === 'printer' ? 'Printer' : 'Phone') + ' · ' +
-      (Number.isFinite(ms) ? ms + ' ms' : 'Waiting');
-    age.classList.toggle('stale', ms > 2000);
+    warning.textContent = ms > 3000 ? 'Stale feed' : '';
   }, 250);
   const zoom = $('zoom-control').content.firstElementChild.cloneNode(true);
   const overview = document.createElement('canvas');
