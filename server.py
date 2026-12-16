@@ -18,7 +18,9 @@ MOCK = os.environ.get("BAMBU_MOCK") == "1"
 LINE_W = 0.42
 TRAVEL_F = 6000
 Z_F = 1200
-DRAW_V = 30.0
+DEFAULT_SETTINGS = {"retract": 0.8, "hop": 0.4, "speed": 30.0}
+SETTING_LIMITS = {"retract": (0.0, 5.0), "hop": (0.0, 2.0), "speed": (5.0, 60.0)}
+RETRACT_F = 2400
 EXTRUDE_MAX = 20.0
 EXTRUDE_FEED = 150
 PURGE_X = (18.0, 78.0)
@@ -150,6 +152,8 @@ class Printer:
         self.layers = []
         self.fan = 0
         self.retracted = 0.0
+        self.hopped = False
+        self.settings = dict(DEFAULT_SETTINGS)
         self.alock = threading.Lock()
         if MOCK:
             self.client = MockClient()
@@ -207,6 +211,7 @@ class Printer:
                 "fan": self.fan,
                 "filament": f["name"],
                 "profile": {"nozzle": f["nozzle"], "bed": f["bed"]},
+                "settings": self.settings,
             }
 
     def temps_ready(self):
@@ -255,6 +260,7 @@ class Printer:
                     self.gcode(PURGE)
                     self.pos = list(PARK)
                     self.retracted = PURGE_RETRACT
+                    self.hopped = False
                     phase = "held"
                     self.set_trial("ready")
                 elif phase == "held" and now - last_heat > HEAT_GRACE_S and not self.targets_held():
@@ -296,20 +302,30 @@ class Printer:
         xy = math.hypot(dx, dy)
         if xy < 1e-4 and abs(dz) < 1e-4:
             return
-        coords = f"X{t[0]:.3f} Y{t[1]:.3f} Z{t[2]:.3f}"
+        r, hop = self.settings["retract"], self.settings["hop"]
+        zmax = LIMITS["z"][1]
+        lines = ["G90", "M83"]
         if not draw or xy < 1e-4:
+            if self.retracted < r:
+                lines.append(f"G1 E-{r - self.retracted:g} F{RETRACT_F}")
+                self.retracted = r
+            z = min(t[2] + hop, zmax)
             feed = Z_F if xy < 1e-4 else TRAVEL_F
-            self.gcode(f"G90\nG1 {coords} F{feed}")
+            lines.append(f"G1 X{t[0]:.3f} Y{t[1]:.3f} Z{z:.3f} F{feed}")
+            self.hopped = hop > 0
+            self.gcode("\n".join(lines))
             self.pos = t
             return
         f = self.profile()
         h = self.layer_height(t[2])
         area = math.pi * (f["diameter"] / 2) ** 2
         e = xy * LINE_W * h / area * f["flow_ratio"]
-        v = min(DRAW_V, f["max_volumetric_speed"] / (LINE_W * h))
-        lines = ["G90", "M83"]
+        v = min(self.settings["speed"], f["max_volumetric_speed"] / (LINE_W * h))
+        if self.hopped:
+            lines.append(f"G1 Z{self.pos[2]:.3f} F{Z_F}")
+            self.hopped = False
         if self.retracted > 0:
-            lines.append(f"G1 E{self.retracted:g} F1800")
+            lines.append(f"G1 E{self.retracted:g} F{RETRACT_F}")
             self.retracted = 0.0
         if not any(abs(lz - t[2]) < 1e-6 for lz in self.layers):
             self.layers.append(t[2])
@@ -317,9 +333,28 @@ class Printer:
         if fan != self.fan:
             self.fan = fan
             lines.append(f"M106 P1 S{round(255 * fan / 100)}")
-        lines.append(f"G1 {coords} E{e:.5f} F{v * 60:.0f}")
+        lines.append(f"G1 X{t[0]:.3f} Y{t[1]:.3f} Z{t[2]:.3f} E{e:.5f} F{v * 60:.0f}")
+        if r > 0:
+            lines.append(f"G1 E-{r:g} F{RETRACT_F}")
+            self.retracted = r
+        if hop > 0:
+            lines.append(f"G1 Z{min(t[2] + hop, zmax):.3f} F{Z_F}")
+            self.hopped = True
         self.gcode("\n".join(lines))
         self.pos = t
+
+    def set_settings(self, args):
+        new = dict(self.settings)
+        for k, (lo, hi) in SETTING_LIMITS.items():
+            if k in args:
+                try:
+                    v = float(args[k])
+                except (TypeError, ValueError):
+                    raise ValueError(f"bad {k}")
+                if not math.isfinite(v) or not lo <= v <= hi:
+                    raise ValueError(f"{k} must be between {lo:g} and {hi:g}")
+                new[k] = v
+        self.settings = new
 
     def start_trial(self):
         if self.busy_printing():
@@ -330,6 +365,7 @@ class Printer:
         self.trial_id += 1
         self.layers = []
         self.fan = 0
+        self.hopped = False
         self.gcode(f"M140 S{f['bed']}\nM104 S170\nM106 P1 S0\nG28")
         self.gcode(WIPE)
         self.gcode(
@@ -375,6 +411,8 @@ class Printer:
             self.end_trial()
         elif name == "start_trial":
             self.start_trial()
+        elif name == "settings":
+            self.set_settings(args)
         elif name == "filament":
             if self.trial != "idle":
                 raise ValueError("end trial first")
