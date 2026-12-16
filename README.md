@@ -27,7 +27,7 @@ Optionally set `BAMBU_CAMERA_NAME` in `.env` to the full external camera label w
 
 ## Shared controls
 
-X, Y, Z and E are disabled until the trial is ready. Start waits up to 12 seconds for the printer to confirm both initial heater targets before sending any motion. Warming to those temperatures takes longer. If confirmation fails the controller requests shutdown. End requests a fresh status report immediately and waits for both targets to read zero.
+You can edit X, Y, Z and E at any time. Move, Draw and Extrude stay disabled until the trial is ready. Start waits up to 12 seconds for the printer to confirm both initial heater targets before sending any motion. Warming to those temperatures takes longer. If confirmation fails the controller requests shutdown. End requests a fresh status report immediately and waits for both targets to read zero.
 
 If the page shows HMS 0500-0500-0001-0007, the printer reported an MQTT command verification failure. Live video and temperature readings can still work. Check LAN Only and Developer Mode on the printer and review the printer display. Start stays disabled while the printer reports this fault.
 
