@@ -41,7 +41,7 @@ The page gives the agent operator-level controls and nothing more. The harness o
 
 1. **start trial**: bed to profile, nozzle at 170 for Bambu's own A1 mini nozzle wipe (`gcode/a1mini_wipe_nozzle.gcode`, from Bambu Studio's start G-code, no extrusion), then home and wait low at the front-left corner with the nozzle at 140 until the bed is hot. Then the nozzle heats to the profile, lays a 15 mm purge line along the front edge, smears the tail off with a fast drop onto the bed (as Bambu's own start G-code does), retracts 0.8 mm and parks at X90 Y90 Z10. **Every trial starts with the filament retracted 0.8 mm**: push 0.8 back right before the first draw.
 2. **move**: relative x/y/z travel, no extrusion, clamped to the 180 x 180 bed.
-3. **draw**: the same relative move while extruding a line (0.5 mm wide on the first layer, 0.42 mm above, as in Bambu's A1 mini profile) at the current layer height (profile flow ratio, max volumetric speed). Part fan stays off for the first 3 layers.
+3. **draw**: the same relative move at up to 20 mm/s while extruding a line (0.5 mm wide on the first layer, 0.42 mm above, as in Bambu's A1 mini profile) at the current layer height (profile flow ratio, max volumetric speed). Part fan stays off for the first 3 layers.
 4. **extrude**: push a typed amount of filament, negative retracts, up to 20 mm either way. Retracts and pushes up to 2 mm run at 30 mm/s (Bambu's retraction speed); longer pushes run at 2.5 mm/s so the filament can melt. Travel runs at 500 mm/s and z at 50 mm/s.
 5. **end trial**: heaters and fan off, lift 10 mm, bed forward.
 
@@ -51,4 +51,4 @@ While a trial is ready the server re-sends the profile temperatures every 60 s. 
 
 ## Guard rails
 
-Temperatures come only from `profiles/overture_petg.json` (copied from the Bambu Studio preset, nozzle lowered from its 270 to 245 to cut ooze during slow agent steps, 75 textured PEI bed, set `BAMBU_PLATE=smooth_pei` for 70). Nothing moves or extrudes until the trial is ready, extruding needs at least 220, and a trial will not start while the printer is running a print job.
+Temperatures come only from `profiles/overture_petg.json` (copied from the Bambu Studio preset, nozzle lowered from its 270 to 240 to cut ooze during slow agent steps, 75 textured PEI bed, set `BAMBU_PLATE=smooth_pei` for 70). Nothing moves or extrudes until the trial is ready, extruding needs at least 220, and a trial will not start while the printer is running a print job.
