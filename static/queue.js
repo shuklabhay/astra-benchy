@@ -57,7 +57,8 @@ function history(q) {
 function updateQueue() {
   const s = lastStatus;
   const q = s?.queue;
-  const active = s?.connected && s.trial_token && !s.busy && !s.trial_error && !sending;
+  const connected = s?.connected && s.trial_token && !s.busy && !s.trial_error && !sending;
+  const active = connected && !s.recovering;
   const lines = draft();
   const limit = q ? windowSize(q) : lines.length;
   const bad = lines.slice(0,limit).findIndex(line => {
@@ -82,7 +83,7 @@ function updateQueue() {
   $('edit').disabled = !active || lines.length || !tail || tail.kind !== 'Batch' || tail.index === tail.lines.length;
   $('inspect').disabled = !active || q.pending.length || q.current || q.paused || s.trial !== 'ready';
   $('inspect').textContent = q?.inspecting ? 'Return' : 'Inspect';
-  $('pause').disabled = !active;
+  $('pause').disabled = !connected || (s.recovering && !s.can_resume);
   $('pause').textContent = q?.paused ? 'Resume' : 'Pause';
   $('clear').disabled = !active || !q.pending.some(b => b.index < b.lines.length);
   if (!q) {

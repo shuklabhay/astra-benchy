@@ -197,6 +197,11 @@ class MotionQueue:
         with p.cond:
             try:
                 while self.pending or self.current:
+                    if p.trial == "ready" and not p.trial_error and p.reconnect_until is None and not p.client.is_connected():
+                        p.connection_lost()
+                    if p.reconnect_until is not None and not p.trial_error:
+                        p.cond.wait(.25)
+                        continue
                     if not self.active():
                         self.abort("Trial interrupted · verify printer")
                         break
@@ -217,7 +222,12 @@ class MotionQueue:
                     i = batch["index"]
                     start = p.pos
                     seq = p.seq
-                    duration = max(MIN_SECONDS, p.dispatch_motion(*movement(batch["lines"][i])) or 0)
+                    try:
+                        duration = max(MIN_SECONDS, p.dispatch_motion(*movement(batch["lines"][i])) or 0)
+                    except ConnectionError:
+                        if p.reconnect_until is None:
+                            raise
+                        continue
                     batch["index"] += 1
                     batch["state"] = "Dispatched"
                     self.current = dict(id=batch["id"], number=i+1, start=start, duration=duration,

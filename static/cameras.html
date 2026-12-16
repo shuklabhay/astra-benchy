@@ -41,9 +41,11 @@ const $ = id => document.getElementById(id);
 const cams = $('cams');
 const open = $('view-cameras');
 const close = $('close-cameras');
+const resetFeeds = [];
 open.hidden = false;
 
 function showViewer(active) {
+  for (const reset of resetFeeds) reset();
   cams.classList.toggle('expanded', active);
   for (const element of document.querySelectorAll('#trials, #controls, #recording')) element.inert = active;
 
@@ -128,7 +130,13 @@ for (const feed of cams.querySelectorAll('.feed')) {
   }
   zoom.onclick = () => magnify(0.5, 0.5);
 
-  update(0, 0);
+  function reset() {
+    drag = null;
+    scale = 1;
+    update(0, 0);
+  }
+  resetFeeds.push(reset);
+  reset();
 
   media.onpointerdown = e => {
     if (!cams.classList.contains('expanded') || !e.isPrimary || e.button !== 0) return;

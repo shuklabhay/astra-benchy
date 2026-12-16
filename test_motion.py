@@ -1,5 +1,8 @@
 import os
 import unittest
+from unittest.mock import Mock
+
+from paho.mqtt.client import MQTT_ERR_NO_CONN
 
 os.environ.update(BAMBU_MOCK="1", BAMBU_MOCK_HEAT="0", BAMBU_SHOW_CAMERA_FEED="false")
 
@@ -101,6 +104,88 @@ class MotionTests(unittest.TestCase):
         self.assertFalse(self.q.pending)
         self.assertIsNone(self.p.trial_token)
         self.assertIn("M104 S0", self.p.client.sent[0][2])
+
+    def test_disconnected_publish(self):
+        self.p.client.publish = Mock(return_value=Mock(rc=MQTT_ERR_NO_CONN))
+        self.send("batch", lines=["move 1 0 0", "move 2 0 0"])
+        with self.assertLogs(level="ERROR") as logs:
+            self.send("pause", paused=False)
+            self.wait(lambda: not self.q.pending)
+        self.assertIn("MQTT_ERR_NO_CONN", self.p.status()["trial_error"])
+        self.assertIn("sequence=1", logs.output[0])
+        self.assertEqual(self.p.pos, PARK)
+        self.p.client.publish.assert_called_once()
+
+    def ready_report(self):
+        f = self.p.profile()
+        return dict(gcode_state="IDLE", nozzle_temper=f["nozzle"], bed_temper=f["bed"],
+                    nozzle_target_temper=f["nozzle"], bed_target_temper=f["bed"])
+
+    def test_reconnect_preserves_only_unsent_motion(self):
+        self.send("batch", lines=["extrude .8", "draw 1 0 0"])
+        self.p.client.publish = Mock(side_effect=[None, Mock(rc=MQTT_ERR_NO_CONN), None])
+        with self.assertLogs(level="ERROR"):
+            self.send("pause", paused=False)
+            self.wait(lambda: self.q.current)
+            self.p.client.inject(dict(command="gcode_line", sequence_id="1", result="success"))
+            self.wait(lambda: self.q.paused)
+        self.assertEqual(self.q.pending[0]["index"], 1)
+        self.assertEqual(self.p.layers, [])
+        self.assertEqual(self.p.pos, PARK)
+        self.p.client.inject(dict(nozzle_temper=240))
+        with self.assertRaises(ValueError):
+            self.send("pause", paused=False)
+        self.p.client.inject(self.ready_report())
+        self.assertTrue(self.p.status()["can_resume"])
+        self.assertEqual(self.p.client.publish.call_count, 2)
+        self.send("pause", paused=False)
+        self.wait(lambda: not self.q.pending)
+        self.assertEqual(self.p.pos, [91, 90, 10])
+        self.assertEqual(self.p.client.publish.call_count, 3)
+
+    def test_disconnect_after_ack_never_replays_sent_line(self):
+        self.send("batch", lines=["move 1 0 0", "move 2 0 0"])
+        self.send("pause", paused=False)
+        self.wait(lambda: self.q.current)
+        with self.p.cond:
+            self.p.client.inject(dict(command="gcode_line", sequence_id="1", result="success"))
+            self.p.connection_lost()
+            self.p.client.inject(self.ready_report())
+        self.assertTrue(self.q.paused)
+        self.assertEqual(self.q.pending[0]["index"], 1)
+        self.send("pause", paused=False)
+        self.wait(lambda: not self.q.pending)
+        self.assertEqual(len(self.p.client.sent), 2)
+        self.assertEqual(self.p.pos, [93, 90, 10])
+
+    def test_disconnect_during_unacknowledged_motion(self):
+        self.send("batch", lines=["move 1 0 0", "move 2 0 0"])
+        self.send("pause", paused=False)
+        self.wait(lambda: self.q.current)
+        with self.p.cond:
+            self.p.connection_lost()
+        self.assertFalse(self.q.pending)
+        self.assertIn("unconfirmed", self.p.trial_error)
+
+    def test_changed_targets_block_resume(self):
+        with self.p.cond:
+            self.p.motion_ack = True
+            self.p.connection_lost()
+        self.p.client.inject(self.ready_report() | {"bed_target_temper": 0})
+        self.assertFalse(self.p.status()["can_resume"])
+        self.assertTrue(self.p.trial_error)
+        with self.assertRaises(ValueError):
+            self.send("pause", paused=False)
+
+    def test_reconnect_timeout_stops_without_parking(self):
+        with self.p.cond:
+            self.p.motion_ack = True
+            self.p.connection_lost()
+            self.p.reconnect_until = 0
+        self.p.run_trial(self.p.trial_id)
+        self.assertEqual(self.p.trial, "stopping")
+        self.assertIn("timed out", self.p.trial_error)
+        self.assertNotIn("G1", self.p.client.sent[0][2])
 
     def test_cold_dispatch(self):
         self.send("batch", lines=["extrude .8"])

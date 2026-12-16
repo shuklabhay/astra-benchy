@@ -1,6 +1,7 @@
 import fcntl
 import html
 import json
+import logging
 import math
 import os
 import re
@@ -12,7 +13,10 @@ import struct
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
+
+from paho.mqtt.client import MQTT_ERR_NO_CONN
 
 from camera_filter import preview
 from recording import Recorder
@@ -132,11 +136,15 @@ def real_client(printer):
     import paho.mqtt.client as mqtt
 
     c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
+    mqtt_log = logging.getLogger("printer.mqtt")
+    mqtt_log.setLevel(logging.WARNING)
+    c.enable_logger(mqtt_log)
     c.username_pw_set("bblp", CODE)
     c.tls_set_context(insecure_ctx())
     c.tls_insecure_set(True)
 
     def on_connect(client, userdata, flags, rc, props=None):
+        logging.info("MQTT connect: %s", rc)
         sock = client.socket()
         if sock is not None:
             try:
@@ -147,9 +155,12 @@ def real_client(printer):
         printer.request_status()
 
     def on_disconnect(client, userdata, flags, rc, props=None):
+        age = time.monotonic() - printer.last_report if printer.last_report is not None else None
+        logging.warning("MQTT disconnected: %s (broker disconnect=%s, sequence=%s, motion=%s, ack=%s, last report age=%s s)",
+                        rc, flags.is_disconnect_packet_from_server, printer.seq, printer.motion_seq,
+                        printer.motion_ack, age)
         with printer.cond:
-            if printer.queue.running:
-                printer.queue.abort("Disconnected · verify printer")
+            printer.connection_lost()
             printer.bump()
 
     c.on_connect = on_connect
@@ -163,6 +174,11 @@ class Printer:
         self.cond = threading.Condition()
         self.version = 0
         self.seq = 0
+        self.motion_seq = None
+        self.last_report = None
+        self.motion_ack = False
+        self.reconnect_until = None
+        self.fresh_status = False
         self.filament = next(iter(FILAMENTS))
         self.trial = "idle"
         self.progress = ""
@@ -191,6 +207,27 @@ class Printer:
     def request_status(self):
         self.publish({"pushing": {"command": "pushall", "version": 1, "push_target": 1}})
 
+    def connection_lost(self):
+        self.fresh_status = False
+        if self.trial != "ready" or self.trial_error:
+            if self.queue.running:
+                self.queue.abort("Disconnected · verify printer")
+            return
+        if not self.motion_ack:
+            self.trial_error = "Disconnected with motion unconfirmed · verify printer"
+            self.queue.abort(self.trial_error)
+            return
+        if self.reconnect_until is None:
+            self.reconnect_until = time.monotonic() + 60
+        self.queue.paused = True
+        self.progress = "Connection interrupted · waiting for fresh printer status"
+        self.bump()
+
+    def recovery_ready(self):
+        return (self.fresh_status and self.state.get("gcode_state") == "IDLE"
+                and self.temps_ready() and self.targets_held() and not self.control_blocked()
+                and not self.state.get("print_error"))
+
     def control_blocked(self):
         return any(isinstance(h, dict) and h.get("attr") == 0x05000500 and h.get("code") == 0x00010007
                    for h in self.state.get("hms") or [])
@@ -208,15 +245,26 @@ class Printer:
         p = data.get("print")
         if isinstance(p, dict):
             with self.cond:
+                self.last_report = time.monotonic()
                 current = self.queue.current
-                if current and current["seq"] and p.get("command") == "gcode_line" and str(p.get("sequence_id")) == str(current["seq"]):
+                if self.motion_seq and p.get("command") == "gcode_line" and str(p.get("sequence_id")) == str(self.motion_seq):
                     result = str(p.get("result", "")).lower()
                     if result == "success":
-                        current["acknowledged"] = True
+                        self.motion_ack = True
+                        if current and current["seq"] == self.motion_seq:
+                            current["acknowledged"] = True
                     elif result in ("fail", "failed", "error"):
                         self.trial_error = "Printer rejected movement · verify position"
                         self.queue.abort(self.trial_error)
                 self.state.update(p)
+                if self.reconnect_until is not None:
+                    if {"gcode_state", "nozzle_temper", "bed_temper", "nozzle_target_temper", "bed_target_temper"} <= p.keys():
+                        self.fresh_status = True
+                    if self.fresh_status:
+                        if self.recovery_ready():
+                            self.progress = "Reconnected · verify position and print before Resume within 60 s"
+                        else:
+                            self.trial_error = "Printer state changed during disconnect · verify printer"
                 if self.control_blocked() and self.trial in ("heating", "ready", "reheating"):
                     self.trial_error = CONTROL_ERROR
                 if self.trial == "stopping":
@@ -239,8 +287,16 @@ class Printer:
     def motion_command(self, text):
         info = self.gcode(text)
         if info is not None and info.rc:
-            self.trial_error = "Dispatch failed · verify printer"
+            reason = getattr(info.rc, "name", str(info.rc))
+            logging.error("Motion publish failed: %s (rc=%d, sequence=%s, last commanded=%s)",
+                          reason, info.rc, self.seq, self.pos)
+            if info.rc == MQTT_ERR_NO_CONN and self.motion_ack:
+                self.connection_lost()
+                raise ConnectionError(reason)
+            self.trial_error = f"Dispatch failed · {reason} · verify printer"
             raise ValueError(self.trial_error)
+        self.motion_seq = self.seq
+        self.motion_ack = False
 
     def gcode(self, text):
         return self.publish({"print": {"command": "gcode_line", "param": text + "\n"}})
@@ -262,6 +318,8 @@ class Printer:
                 "state": s.get("gcode_state"),
                 "trial": self.trial,
                 "trial_token": self.trial_token,
+                "recovering": self.reconnect_until is not None,
+                "can_resume": self.reconnect_until is not None and self.recovery_ready(),
                 "progress": self.progress,
                 "control_blocked": self.control_blocked(),
                 "trial_error": CONTROL_ERROR if self.control_blocked() else self.trial_error,
@@ -322,6 +380,12 @@ class Printer:
         with self.cond:
             while self.trial_id == tid and self.trial in ("heating", "ready", "reheating"):
                 now = time.monotonic()
+                if self.reconnect_until is not None and not self.trial_error:
+                    if now < self.reconnect_until:
+                        self.cond.wait(.25)
+                        continue
+                    self.trial_error = "Reconnect timed out · verify printer"
+                    self.queue.abort(self.trial_error)
                 if phase == "confirm" and now - started >= TARGET_TIMEOUT_S and not self.trial_error:
                     self.trial_error = "Heater targets unconfirmed. Check the printer display and LAN controls."
                 if self.trial in ("heating", "reheating") and now > deadline and not self.trial_error:
@@ -409,14 +473,20 @@ class Printer:
         e = xy * w * h / area * f["flow_ratio"]
         v = min(DRAW_V, f["max_volumetric_speed"] / (w * h))
         lines = ["G90", "M83"]
-        if not any(abs(lz - t[2]) < 1e-6 for lz in self.layers):
+        new_layer = not any(abs(lz - t[2]) < 1e-6 for lz in self.layers)
+        if new_layer:
             self.layers.append(t[2])
         fan = self.fan_for(t[2])
         if fan != self.fan:
-            self.fan = fan
             lines.append(f"M106 P1 S{round(255 * fan / 100)}")
         lines.append(f"G1 {coords} E{e:.5f} F{v * 60:.0f}")
-        self.motion_command("\n".join(lines))
+        try:
+            self.motion_command("\n".join(lines))
+        except (ValueError, OSError):
+            if new_layer:
+                self.layers.pop()
+            raise
+        self.fan = fan
         self.wipe_point = None
         if abs(t[2] - self.pos[2]) < 1e-6:
             fraction = min(1.0, END_WIPE_MM / xy)
@@ -434,6 +504,8 @@ class Printer:
         f = self.profile()
         self.trial_error = ""
         self.pos = None
+        self.motion_seq = None
+        self.motion_ack = False
         self.trial_id += 1
         self.queue.reset()
         self.trial_token = secrets.token_hex(16)
@@ -467,8 +539,11 @@ class Printer:
             self.trial_id += 1
             self.queue.reset()
             self.trial_token = None
+            recovering = self.reconnect_until is not None
+            self.reconnect_until = None
+            self.motion_seq = None
             lines = ["M104 S0", "M140 S0", "M106 P1 S0"]
-            if self.trial in ("ready", "reheating") and self.pos and not self.trial_error:
+            if self.trial in ("ready", "reheating") and self.pos and not self.trial_error and not recovering:
                 x, y, z = self.pos
                 lines.append("G90")
                 clean = self.trial == "ready" and self.hot_enough()
@@ -518,7 +593,15 @@ class Printer:
             if "trial_token" in args and args["trial_token"] != self.trial_token:
                 raise ValueError("trial changed")
             if name in ("batch", "pause", "edit", "clear", "inspect", "return"):
+                if self.reconnect_until is not None:
+                    if name != "pause" or args.get("paused") is not False:
+                        raise ValueError("Verify printer before resuming")
+                    if time.monotonic() >= self.reconnect_until or not self.recovery_ready():
+                        raise ValueError("Printer not ready to resume")
                 result = self.queue.control(name, args)
+                if self.reconnect_until is not None:
+                    self.reconnect_until = None
+                    self.progress = ""
                 self.bump()
                 return result
             duration = self.dispatch(name, args)
@@ -644,6 +727,9 @@ def claim_controller():
 
 if __name__ == "__main__" and not MOCK:
     controller_lock = claim_controller()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
+                        handlers=[logging.StreamHandler(), RotatingFileHandler(
+                            ROOT / "tmp_llm-benchy" / "controller.log", maxBytes=1_000_000, backupCount=2)])
 
 
 printer = Printer()
