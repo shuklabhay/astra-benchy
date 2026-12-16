@@ -25,6 +25,14 @@ Both cameras are enabled by default. Set `BAMBU_SHOW_CAMERA_FEED=false` in `.env
 
 Optionally set `BAMBU_CAMERA_NAME` in `.env` to the full external camera label without surrounding quotes. Restart the server and reload the page. If the name is blank or unavailable, the page tries the saved camera, an iPhone, then the first external camera.
 
+## Shared controls
+
+Run one live server per checkout. A second launch reports the running controller URL. Opening the HTML file directly uses the default local server on port 8000. For a custom port open the URL printed by the server. Reload older pages once after upgrading.
+
+All pages connected to that server share the trial, commanded position, filament, heater targets, and recording status. Draft movement inputs stay local. Any page can end a trial or request a recording stop. Keep the page that started recording open so it can finish uploading the external video.
+
+End trial shows `stopping` until new printer reports confirm both heater targets are zero. Clicking again resends shutdown without repeating motion. If an idle printer still has active heater targets, End trial turns them off without moving. A controller restart discards the commanded position and never resumes an old trial.
+
 ## Record a run
 
 Click the red dot at the bottom right of the printer page to record both cameras. Wait for “Recording” before starting the run. Click the same button (now a red square) to stop. Keep the tab open until the save confirmation appears. The print controls and trial buttons operate independently.

@@ -1,3 +1,4 @@
+import fcntl
 import html
 import json
 import math
@@ -140,7 +141,11 @@ def real_client(printer):
         client.subscribe(f"device/{SERIAL}/report")
         printer.publish({"pushing": {"command": "pushall", "version": 1, "push_target": 1}})
 
+    def on_disconnect(client, userdata, flags, rc, props=None):
+        printer.bump()
+
     c.on_connect = on_connect
+    c.on_disconnect = on_disconnect
     c.connect_async(IP, 8883, keepalive=30)
     c.loop_start()
     return c
@@ -161,6 +166,7 @@ class Printer:
         self.layers = []
         self.fan = 0
         self.alock = threading.Lock()
+        self.shutdown_reports = set()
         if MOCK:
             self.client = MockClient()
             self.state = {"nozzle_temper": 25.0, "nozzle_target_temper": 0, "bed_temper": 25.0,
@@ -183,6 +189,10 @@ class Printer:
         if isinstance(p, dict):
             with self.cond:
                 self.state.update(p)
+                if self.trial == "stopping":
+                    self.shutdown_reports.update({"nozzle_target_temper", "bed_target_temper"}.intersection(p))
+                    if len(self.shutdown_reports) == 2 and self.targets_off():
+                        self.trial = "idle"
                 self.version += 1
                 self.cond.notify_all()
 
@@ -212,6 +222,10 @@ class Printer:
                 "bed_target": s.get("bed_target_temper"),
                 "state": s.get("gcode_state"),
                 "trial": self.trial,
+                "heaters_active": self.heaters_active(),
+                "busy": self.busy_printing(),
+                "filament_id": self.filament,
+                "recording": recorder.status(),
                 "pos": [round(v, 2) for v in self.pos] if self.pos else None,
                 "layer": len([z for z in self.layers if self.pos and z <= self.pos[2] + 1e-6]),
                 "fan": self.fan,
@@ -228,8 +242,14 @@ class Printer:
     def hot_enough(self):
         return (self.state.get("nozzle_temper") or 0) >= self.profile()["nozzle_min"]
 
+    def heaters_active(self):
+        return any((self.state.get(k) or 0) > 0 for k in ("bed_target_temper", "nozzle_target_temper"))
+
+    def targets_off(self):
+        return all(self.state.get(k) == 0 for k in ("bed_target_temper", "nozzle_target_temper"))
+
     def busy_printing(self):
-        return self.state.get("gcode_state") in ("RUNNING", "PREPARE")
+        return self.state.get("gcode_state") not in ("IDLE", "FINISH", "FAILED")
 
     def bed_ready(self):
         return (self.state.get("bed_temper") or 0) >= self.profile()["bed"] - 2
@@ -254,8 +274,11 @@ class Printer:
         with self.cond:
             while self.trial_id == tid and self.trial in ("heating", "ready", "reheating"):
                 now = time.time()
-                if self.trial == "heating" and now > deadline:
-                    self.set_trial("error")
+                if self.busy_printing() or not self.client.is_connected():
+                    self.cond.wait(0.5)
+                    continue
+                if self.trial in ("heating", "reheating") and now > deadline:
+                    self.end_trial()
                     return
                 if phase == "bed" and self.bed_ready():
                     self.gcode(f"M104 S{f['nozzle']}")
@@ -336,10 +359,10 @@ class Printer:
         self.pos = t
 
     def start_trial(self):
-        if self.busy_printing():
-            raise ValueError("printer busy")
         if self.trial in ("heating", "ready", "reheating"):
             return
+        if self.trial == "stopping" or self.heaters_active():
+            raise ValueError("end trial and wait for heaters to switch off")
         f = self.profile()
         self.trial_id += 1
         self.retracted = START_RETRACT
@@ -358,11 +381,16 @@ class Printer:
 
     def end_trial(self):
         with self.cond:
-            if self.trial == "idle":
+            if self.trial == "idle" and not self.heaters_active():
+                return
+            if self.busy_printing() or not self.client.is_connected():
+                raise ValueError("printer busy or offline")
+            if self.trial == "stopping":
+                self.gcode("M104 S0\nM140 S0\nM106 P1 S0")
                 return
             self.trial_id += 1
             lines = ["M104 S0", "M140 S0", "M106 P1 S0"]
-            if self.trial in ("ready", "reheating") and self.pos and not self.busy_printing():
+            if self.trial in ("ready", "reheating") and self.pos:
                 x, y, z = self.pos
                 lines.append("G90")
                 clean = self.trial == "ready" and self.hot_enough()
@@ -380,7 +408,7 @@ class Printer:
                 z = min(top + 10, LIMITS["z"][1])
                 lines.append(f"G1 Z{z:.3f} F{Z_F}")
                 if z > top:
-                    if clean and (self.layers or self.retracted < START_RETRACT):
+                    if clean:
                         lines.extend(["G1 X0 F18000", "G1 X-13.0 F3000", "G1 X0 F18000"])
                         x = 0.0
                     y = LIMITS["y"][1] - 10
@@ -388,12 +416,28 @@ class Printer:
                 self.pos = [x, y, z]
             self.gcode("\n".join(lines))
             self.fan = 0
-            self.set_trial("idle")
+            self.shutdown_reports.clear()
+            self.set_trial("stopping")
+            threading.Thread(target=self.verify_shutdown, args=(self.trial_id,), daemon=True).start()
+
+    def verify_shutdown(self, tid):
+        with self.cond:
+            for _ in range(6):
+                if self.cond.wait_for(lambda: self.trial_id != tid or self.trial != "stopping", timeout=5):
+                    return
+                if self.client.is_connected() and not self.busy_printing():
+                    if self.heaters_active():
+                        self.gcode("M104 S0\nM140 S0\nM106 P1 S0")
+                    self.publish({"pushing": {"command": "pushall", "version": 1, "push_target": 1}})
 
     def action(self, name, args):
-        with self.alock:
+        with self.alock, self.cond:
+            if not self.client.is_connected():
+                raise ValueError("printer offline")
+            if name != "end_trial" and self.busy_printing():
+                raise ValueError("printer busy")
             self.dispatch(name, args)
-        self.bump()
+            self.bump()
 
     def extrude(self, args):
         try:
@@ -496,6 +540,25 @@ class Camera:
                 time.sleep(1)
 
 
+def claim_controller():
+    folder = ROOT / "tmp_skydive-benchy"
+    folder.mkdir(exist_ok=True)
+    lock = (folder / "controller.lock").open("a+")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.seek(0)
+        raise SystemExit(f"Controller already running at {lock.read().strip()}")
+    lock.truncate(0)
+    lock.write(f"http://{HOST}:{PORT}/")
+    lock.flush()
+    return lock
+
+
+if __name__ == "__main__" and not MOCK:
+    controller_lock = claim_controller()
+
+
 printer = Printer()
 SHOW_CAMERA_FEED = ENV.get("BAMBU_SHOW_CAMERA_FEED", "true").lower() in ("true", "1")
 camera = Camera() if SHOW_CAMERA_FEED else None
@@ -508,7 +571,7 @@ def render_index(camera_name, show_camera=SHOW_CAMERA_FEED):
     if show_camera:
         cameras = (ROOT / "static" / "cameras.html").read_text().strip()
         cameras = cameras.replace("__CAMERA_NAME__", html.escape(camera_name))
-    return template.replace("__CAMERAS__", cameras).encode()
+    return template.replace("__PORT__", str(PORT)).replace("__CAMERAS__", cameras).encode()
 
 
 INDEX = render_index(ENV.get("BAMBU_CAMERA_NAME", ""))
@@ -549,7 +612,7 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection = True
 
     def do_GET(self):
-        if self.path in ("/", "/index.html"):
+        if self.path.partition("?")[0] in ("/", "/index.html"):
             self.send_body(200, "text/html; charset=utf-8", INDEX)
         elif self.path == "/recorder.js":
             self.send_body(200, "text/javascript", RECORDER_JS)
@@ -635,9 +698,16 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 result = recorder.request(self.path[8:], self.headers.get("X-Session"), self.rfile.read(length),
                                           lambda: camera or Camera(temporary=True))
+                if self.path != "/record/chunk":
+                    printer.bump()
                 self.send_json(200, result)
             except (OSError, ValueError) as exc:
                 self.send_json(400, {"error": str(exc)})
+            return
+        origin = self.headers.get("Origin")
+        if origin and origin not in {f"http://{host}:{self.server.server_port}" for host in ("localhost", "127.0.0.1")}:
+            self.close_connection = True
+            self.send_json(403, {"ok": False, "error": "open the local printer page"})
             return
         raw = self.rfile.read(length) if length else b""
         if not self.path.startswith("/action/"):

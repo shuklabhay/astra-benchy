@@ -36,13 +36,14 @@ def port():
 @pytest.fixture(autouse=True)
 def reset():
     p = server.printer
-    p.end_trial()
     p.pos = None
     p.client.sent.clear()
     p.client.inject({"nozzle_temper": 25.0, "bed_temper": 25.0, "gcode_state": "IDLE",
-                     "nozzle_target_temper": 240, "bed_target_temper": 75})
+                     "nozzle_target_temper": 0, "bed_target_temper": 0})
     yield
+    p.client.inject({"gcode_state": "IDLE"})
     p.end_trial()
+    p.client.inject({"nozzle_target_temper": 0, "bed_target_temper": 0})
 
 
 def post(conn, name, body=None):
@@ -68,7 +69,7 @@ def report(name, xs):
 
 def make_ready(c):
     assert post(c, "start_trial")[0] == 200
-    server.printer.client.inject({"bed_temper": 75.0})
+    server.printer.client.inject({"bed_temper": 75.0, "nozzle_target_temper": 240, "bed_target_temper": 75})
     time.sleep(0.02)
     server.printer.client.inject({"nozzle_temper": 240.0})
     for _ in range(100):
@@ -148,7 +149,7 @@ def test_start_trial_wipes_heats_bed_then_nozzle_purges_then_unlocks(port):
     time.sleep(0.05)
     assert server.printer.trial == "heating" and len(server.printer.client.sent) == 4
     t0 = time.perf_counter()
-    server.printer.client.inject({"nozzle_temper": 236.0})
+    server.printer.client.inject({"nozzle_temper": 236.0, "nozzle_target_temper": 240, "bed_target_temper": 75})
     while server.printer.trial != "ready":
         time.sleep(0.0005)
     print(f"\nheated -> unlocked: {(time.perf_counter() - t0) * 1000:.3f}ms")
@@ -207,7 +208,9 @@ def test_end_trial_cools_lifts_presents(port):
     c = http.client.HTTPConnection("127.0.0.1", port)
     make_ready(c)
     assert post(c, "end_trial")[0] == 200
-    assert sent_params() == ["M104 S0\nM140 S0\nM106 P1 S0\nG90\nG1 Z20.000 F3000\nG1 Y170 F30000\n"]
+    assert sent_params() == ["M104 S0\nM140 S0\nM106 P1 S0\nG90\nG1 Z20.000 F3000\nG1 X0 F18000\nG1 X-13.0 F3000\nG1 X0 F18000\nG1 Y170 F30000\n"]
+    assert server.printer.trial == "stopping"
+    server.printer.client.inject({"nozzle_target_temper": 0, "bed_target_temper": 0})
     assert server.printer.trial == "idle"
 
 
@@ -446,6 +449,7 @@ def test_end_wipes_last_stroke_then_side_wiper(port, dx, dy, expected):
     ]
     assert server.printer.pos == pytest.approx([0, 170, 10.2])
     count = len(sent_params())
+    server.printer.client.inject({"nozzle_target_temper": 0, "bed_target_temper": 0})
     post(c, "end_trial")
     assert len(sent_params()) == count
 
@@ -515,6 +519,14 @@ def test_hidden_recording(port, monkeypatch):
         assert code == 200
         token = result["token"]
         session = server.recorder.active
+        other = http.client.HTTPConnection("127.0.0.1", port)
+        other.request("GET", "/status")
+        shared = json.loads(other.getresponse().read())["recording"]
+        assert shared == {"id": result["id"], "stopping": False}
+        other.request("POST", "/record/request-stop", shared["id"], {"Origin": f"http://localhost:{port}"})
+        assert json.loads(other.getresponse().read()) == {}
+        assert server.recorder.status()["stopping"]
+        other.close()
         assert record("start", b"mp4")[0] == 400
         assert record("stop", token="wrong")[0] == 400
         c.request("GET", "/frame")
@@ -553,4 +565,39 @@ def test_preview_keeps_raw_frame_and_caches_correction(port, monkeypatch):
     assert c.getresponse().read() == b"corrected"
     c.request("GET", "/frame?after=0")
     assert c.getresponse().read() == frame
+    c.close()
+
+
+def test_two_pages_share_shutdown_and_position(port):
+    first = http.client.HTTPConnection("127.0.0.1", port)
+    second = http.client.HTTPConnection("127.0.0.1", port)
+    make_ready(first)
+    assert post(second, "move", {"dx": 5})[0] == 200
+    first.request("GET", "/status")
+    assert json.loads(first.getresponse().read())["pos"] == [95, 90, 10]
+    assert post(second, "end_trial")[0] == 200
+    server.printer.client.inject({"bed_target_temper": 0})
+    first.request("GET", "/status")
+    assert json.loads(first.getresponse().read())["trial"] == "stopping"
+    assert post(first, "start_trial")[0] == 400
+    assert post(first, "end_trial")[0] == 200
+    assert sent_params()[-1] == "M104 S0\nM140 S0\nM106 P1 S0\n"
+    server.printer.client.inject({"nozzle_target_temper": 0})
+    second.request("GET", "/status")
+    assert json.loads(second.getresponse().read())["trial"] == "idle"
+    first.close()
+    second.close()
+
+
+def test_idle_heater_recovery_does_not_move(port):
+    c = http.client.HTTPConnection("127.0.0.1", port)
+    server.printer.client.inject({"bed_target_temper": 75})
+    assert server.printer.status()["heaters_active"]
+    assert post(c, "start_trial")[0] == 400
+    assert post(c, "end_trial")[0] == 200
+    assert sent_params() == ["M104 S0\nM140 S0\nM106 P1 S0\n"]
+    server.printer.client.inject({"bed_target_temper": 0})
+    assert server.printer.trial == "stopping"
+    server.printer.client.inject({"nozzle_target_temper": 0})
+    assert server.printer.trial == "idle"
     c.close()
