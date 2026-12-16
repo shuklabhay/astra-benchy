@@ -1,3 +1,4 @@
+import shutil
 import subprocess
 
 
@@ -13,10 +14,14 @@ BAMBU_FILTER = (
 )
 
 
+def ffmpeg_path():
+    return shutil.which("ffmpeg") or shutil.which("ffmpeg", path="/opt/homebrew/bin:/usr/local/bin") or "ffmpeg"
+
+
 def preview(jpeg):
     try:
         result = subprocess.run([
-            "ffmpeg", "-v", "error", "-f", "mjpeg", "-i", "pipe:0",
+            ffmpeg_path(), "-v", "error", "-f", "mjpeg", "-i", "pipe:0",
             "-vf", BAMBU_FILTER, "-frames:v", "1", "-q:v", "3", "-f", "mjpeg", "pipe:1"
         ], input=jpeg, capture_output=True, timeout=2, check=True)
         return result.stdout or jpeg
